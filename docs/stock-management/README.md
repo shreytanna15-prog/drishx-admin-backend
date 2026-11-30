@@ -13,6 +13,8 @@ Earlier PO task tracker: [`../remaining-work.md`](../remaining-work.md) → RW-0
 | [DEVELOPER-GUIDE.md](./DEVELOPER-GUIDE.md) | Engineers | What exists today, what to build/change, schema, APIs, phases |
 | [STOREFRONT-CATALOG-AND-NAV-SPLIT.md](./STOREFRONT-CATALOG-AND-NAV-SPLIT.md) | Engineers (handoff) | **Slice:** sidebar split; **Storefront Catalog** (attribute filters + pin/exclude); Stock by Product rename; shop browse cutover (admin + web + mobile) |
 | [POWER-WISE-INVENTORY.md](./POWER-WISE-INVENTORY.md) | Engineers (handoff) | **Slice (admin only):** parent cards → range+axis sheets → read-only catalog matrix (`OH / R / Av / Bl` one line) + Excel/PDF |
+| [STOCK-DASHBOARD.md](./STOCK-DASHBOARD.md) | Engineers (handoff) | **Slice (admin only):** stat cards + tabbed parent tables (Top shortage active, Top selling disabled) → variant sheets → Available-only matrix (`x` per cell) |
+| [STOCK-CHECK-ADJUSTMENT.md](./STOCK-CHECK-ADJUSTMENT.md) | Engineers (handoff) | **Slice (admin only):** shared filter-card/parent-list → variant-sheets → matrix; Stock Check (Available/blank + freeze batch + Excel/PDF, no import) + Stock Adjustment (Available + editable on-hand + single/bulk row-column select + one reason + Excel import/export) |
 
 **Doc process:** CLIENT-PLAN / DEVELOPER-GUIDE / FOLLOW-ONS stay the long-lived contracts but will be **revised slice-by-slice** as Storefront, Power-wise, and later Stocks work land. **Implementers and AI: do not rewrite those originals in feature PRs** — follow the slice handoff doc; syncing the originals is the doc owner’s job.
 
@@ -23,6 +25,12 @@ Earlier PO task tracker: [`../remaining-work.md`](../remaining-work.md) → RW-0
 
 **Power-wise (locked Nov 2026 — see Power-wise doc):**
 - Admin-only 3-level browse: stock parent cards → **range+axis sheets** (same grouping as Products / Stock by Product) → read-only four-state matrix with cells as **one line** `OH / R / Av / Bl`; Excel/PDF; no Run reorder / no threshold edit on this screen.
+
+**Stock Dashboard (locked Nov 2026 — see Stock Dashboard doc):**
+- Admin-only 3-level browse: stat cards + tabbed parent tables (Top shortage active, Top selling disabled v1) → **range+axis sheets** → Available-only matrix (`x` per cell, missing → `0`, cross ×, read-only, no export/links); reuses Power-wise backend; no Run reorder move.
+
+**Stock Check & Adjustment (locked Nov 2026 — see Stock Check-Adjustment doc):**
+- Admin-only shared filter-card/parent-list → **range+axis sheets** → matrix. Stock Check: Available/blank (`x / _`) + freeze batch + Excel/PDF (no import). Stock Adjustment: Available + editable on-hand + single/bulk row-column select + one reason per save + Excel import/export; audited per leaf; finance deferred.
 
 **What we build on (locked — stock qty):**
 1. **Stock by Product**: Catalog parent cards with live stock indicators → full **2D Excel power matrix** with **Current / Threshold / Target** (missing stock displays `0`).
