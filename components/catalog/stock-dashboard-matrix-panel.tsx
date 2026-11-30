@@ -162,8 +162,6 @@ function StockDashboardSheet({
                       cell={row.cells[column.key]}
                       sheetKind={sheet.kind}
                       stockLeaves={stockLeaves}
-                      variantId={row.cells[column.key]?.variantId}
-                      cellKey={row.cells[column.key]?.cellKey}
                     />
                   </td>
                 ))}
@@ -180,14 +178,10 @@ function StockDashboardCell({
   cell,
   sheetKind,
   stockLeaves,
-  variantId,
-  cellKey,
 }: {
   cell: CatalogMatrixCell | undefined;
   sheetKind: CatalogMatrixSheet["kind"];
   stockLeaves?: Record<string, StockDashboardLeafView>;
-  variantId?: string | null;
-  cellKey?: { sph: number; cyl: number } | null;
 }) {
   if (!cell || !cell.allowed) {
     return (

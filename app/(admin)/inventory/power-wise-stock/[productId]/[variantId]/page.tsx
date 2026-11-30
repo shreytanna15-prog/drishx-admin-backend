@@ -141,7 +141,7 @@ export default function PowerWiseMatrixPage() {
             Refresh
           </Button>
           <Button asChild variant="outline" size="sm" className="h-9">
-            <Link href={`/inventory/stock-overview/${productId}`}>
+            <Link href={`/inventory/stock-matrix/${productId}`}>
               Edit thresholds
               <ExternalLink className="size-3.5" />
             </Link>

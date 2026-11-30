@@ -11,7 +11,7 @@
 - Nav / Storefront (separate slice): [STOREFRONT-CATALOG-AND-NAV-SPLIT.md](./STOREFRONT-CATALOG-AND-NAV-SPLIT.md)
 - Power-wise (separate slice): [POWER-WISE-INVENTORY.md](./POWER-WISE-INVENTORY.md)
 - Stock Dashboard: [STOCK-DASHBOARD.md](./STOCK-DASHBOARD.md)
-- Today's editable hub stays as **Stock by Product** (`/inventory/stock-overview`) — do not delete that code
+- Today's editable hub stays as **Stock Matrix** (`/inventory/stock-matrix`) — do not delete that code
 
 ---
 
@@ -78,7 +78,7 @@ Under **Stocks**:
 
 ```
 Stocks
-  ├── Stock by Product
+  ├── Stock Matrix
   ├── Power-wise Inventory
   ├── Stock Dashboard / Audit
   ├── Stock Adjustments          ← THIS WORK (replace page)
@@ -333,7 +333,7 @@ Skills: `drishx-repo`, `drishx-nextjs`, `drishx-client-api`, `drishx-api-auth-au
 ### Non-goals (this slice)
 - Finance integration for bulk purchases (deferred)
 - Stock Transactions redesign
-- Threshold/Target bulk row-column (stays on Stock by Product)
+- Threshold/Target bulk row-column (stays on Stock Matrix)
 - Run reorder (stays on Stock Dashboard)
 
 ---

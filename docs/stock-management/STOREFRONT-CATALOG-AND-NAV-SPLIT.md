@@ -7,7 +7,7 @@
 
 | Repo | What changes in this plan |
 |------|---------------------------|
-| `drishx-admin-backend` | Schema, storefront APIs, admin Storefront Catalog UI, sidebar split, Stock by Product rename |
+| `drishx-admin-backend` | Schema, storefront APIs, admin Storefront Catalog UI, sidebar split, Stock Matrix rename |
 | `drishx-web-app` | Customer shop browse (family → cards → products under a card) cut over to new storefront APIs |
 | `drishx-mobile-app` | Same customer shop browse cutover — parity with web |
 
@@ -16,7 +16,7 @@ The **cards Admin creates in Storefront Catalog are the same cards customers see
 **Related:**
 - Product SoT: [`../product-catalog/`](../product-catalog/)
 - Stock qty / matrix / PO (unchanged rules in this slice): [CLIENT-PLAN.md](./CLIENT-PLAN.md), [DEVELOPER-GUIDE.md](./DEVELOPER-GUIDE.md)
-- Legacy Overview reference (do not extend as SoT): `/inventory/stock-overview/legacy`
+- Legacy Overview reference (do not extend as SoT): `/inventory/stock-matrix/legacy`
 - Client called this “Stock Overview” cards; **product lead** owns naming → **Storefront Catalog** under Inventory
 
 ---
@@ -46,13 +46,13 @@ Client asked to **bring back old Stock Overview merchandising**:
 Legacy used `CatalogProductLine` + string match + free-text `CoatingFilterLabel`.  
 New world: **`LensProduct` parents** + **Attributes** masters. Storefront is **presentation only**.
 
-Current `/inventory/stock-overview` is an **ops stock hub** (parent → live Current/Threshold/Target matrix). That is **not** merchandising — rename to **Stock by Product** under Stocks; leave its logic alone in this slice (further Stocks UX from the meeting is a **later** doc).
+Current `/inventory/stock-matrix` is an **ops stock hub** (parent → live Current/Threshold/Target matrix). That is **not** merchandising — rename to **Stock Matrix** under Stocks; leave its logic alone in this slice (further Stocks UX from the meeting is a **later** doc).
 
 This slice:
 
 1. Split admin nav → **Stocks / Procurement / Inventory**
 2. Build **Storefront Catalog** (hybrid filter + pin/exclude)
-3. Rename ops hub → **Stock by Product**
+3. Rename ops hub → **Stock Matrix**
 4. Wire **customer shop** (web + mobile) to storefront cards
 
 ---
@@ -74,7 +74,7 @@ This slice:
 | 11 | **No** `StorefrontCoatingChip` / coatings-tab CRUD in v1. Shop secondary chips (if needed) = derived from attributes on products under the card. |
 | 12 | Level 3 = live membership list (matched / pinned / excluded) — not a product editor, not stock qty, not matrix edit. |
 | 13 | Admin Storefront + **wire customer shop** (web + mobile) in this work. Admin-first sequencing OK. |
-| 14 | Today’s matrix hub → sidebar label **Stock by Product**; **no** redesign of power-wise / adjustments / checks / dashboard in this pass (sidebar only). Meeting follow-ups for those modules = separate plans. |
+| 14 | Today’s matrix hub → sidebar label **Stock Matrix**; **no** redesign of power-wise / adjustments / checks / dashboard in this pass (sidebar only). Meeting follow-ups for those modules = separate plans. |
 | 15 | Stock movement rules remain [CLIENT-PLAN.md](./CLIENT-PLAN.md). This doc is **presentation + nav**. |
 
 ---
@@ -85,7 +85,7 @@ This slice:
 
 ```
 Stocks
-  ├── Stock by Product          ← today’s /inventory/stock-overview (rename only)
+  ├── Stock Matrix          ← today’s /inventory/stock-matrix (rename only)
   ├── Power-wise Inventory
   ├── Stock Dashboard / Audit
   ├── Stock Adjustments
@@ -108,11 +108,11 @@ Inventory
 
 | Label | Route | Action this work |
 |-------|-------|------------------|
-| Stock by Product | `/inventory/stock-overview` (+ `/[id]`) | Rename label/title only; keep logic |
+| Stock Matrix | `/inventory/stock-matrix` (+ `/[id]`) | Rename label/title only; keep logic |
 | Other Stocks / Procurement items | existing routes | Move under correct group only |
 | Storefront Catalog | `/inventory/storefront-catalog` (+ `?family=` / `?card=`) | **Build new** |
 | Products & catalog / Attributes | existing | Under Inventory group |
-| Legacy Overview | `/inventory/stock-overview/legacy` | Leave; no sidebar link |
+| Legacy Overview | `/inventory/stock-matrix/legacy` | Leave; no sidebar link |
 
 Update: [`components/admin-sidebar.tsx`](../../components/admin-sidebar.tsx), [`app/lib/admin-nav-active.ts`](../../app/lib/admin-nav-active.ts) if needed.
 
@@ -281,9 +281,9 @@ Empty: “No products match — change filters or pin a product.”
 
 Deep-linkable `?family=` + `?card=` so return from Catalog still restores place.
 
-### 4.5 Stock by Product (rename only)
+### 4.5 Stock Matrix (rename only)
 
-Sidebar + page title: **Stock by Product**. Logic unchanged in this ticket.
+Sidebar + page title: **Stock Matrix**. Logic unchanged in this ticket.
 
 ---
 
@@ -415,7 +415,7 @@ Buy/detail/cart on full catalog leaves may be a follow-up PR **after** Level 2+3
 
 | Phase | Deliverable | Done when |
 |-------|-------------|-----------|
-| **P0** | Sidebar Stocks / Procurement / Inventory; Stock by Product rename | Nav matches §2 |
+| **P0** | Sidebar Stocks / Procurement / Inventory; Stock Matrix rename | Nav matches §2 |
 | **P1** | Prisma `StorefrontCard` + overrides + migration | Schema live |
 | **P2** | Membership resolver + admin card CRUD APIs | Create/edit filters; counts correct |
 | **P3** | Admin UI Levels 1–2 | Add/edit/activate cards with attribute filters |
@@ -433,8 +433,8 @@ Other Stocks pages: **P0 sidebar only** in this plan.
 | Area | Path |
 |------|------|
 | Sidebar | `components/admin-sidebar.tsx` |
-| Legacy merchandising UX | `app/(admin)/inventory/stock-overview/legacy/` |
-| Ops matrix hub | `app/(admin)/inventory/stock-overview/page.tsx`, `[id]/page.tsx` |
+| Legacy merchandising UX | `app/(admin)/inventory/stock-matrix/legacy/` |
+| Ops matrix hub | `app/(admin)/inventory/stock-matrix/page.tsx`, `[id]/page.tsx` |
 | Catalog / attributes SoT | `app/(admin)/inventory/products-catalog/`, `attributes/`, `app/lib/catalog/*`, `admin-lens-catalog.ts` |
 | Legacy shop cards | `catalog-product-lines.ts`, `wholesale-catalog-counts.ts`, `app/api/lenses/items` |
 | Legacy coatings | `coating-filter-labels.ts`, `app/api/lenses/coatings` |
@@ -450,7 +450,7 @@ Skills: `drishx-repo`, `drishx-nextjs`, `drishx-prisma`, `drishx-api-auth-audit`
 ### Nav
 - [ ] Three groups: Stocks, Procurement, Inventory  
 - [ ] Storefront Catalog under Inventory  
-- [ ] Stock by Product label for former ops overview  
+- [ ] Stock Matrix label for former ops overview  
 - [ ] Other stock/procurement pages relocated only  
 
 ### Storefront admin
@@ -493,4 +493,4 @@ Skills: `drishx-repo`, `drishx-nextjs`, `drishx-prisma`, `drishx-api-auth-audit`
 
 ## 12. One-line brief for the implementing developer
 
-> Split sidebar into Stocks / Procurement / Inventory; rename ops overview to Stock by Product; build Storefront Catalog as family → cards with **attribute filters + pin/exclude** (no product create, no coating-tab CRUD); resolve membership live for admin and shop; cut over web + mobile Level 2/3 browse to storefront APIs. Implement from **this** file only — **do not** rewrite CLIENT-PLAN / DEVELOPER-GUIDE.
+> Split sidebar into Stocks / Procurement / Inventory; rename ops overview to Stock Matrix; build Storefront Catalog as family → cards with **attribute filters + pin/exclude** (no product create, no coating-tab CRUD); resolve membership live for admin and shop; cut over web + mobile Level 2/3 browse to storefront APIs. Implement from **this** file only — **do not** rewrite CLIENT-PLAN / DEVELOPER-GUIDE.

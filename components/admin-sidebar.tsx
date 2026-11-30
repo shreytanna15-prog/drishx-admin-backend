@@ -7,7 +7,6 @@ import type { LucideIcon } from "lucide-react";
 import {
   Banknote,
   BarChart3,
-  Bell,
   ChevronDown,
   CircleDollarSign,
   ClipboardList,
@@ -128,9 +127,9 @@ const NAV_SECTIONS: NavSection[] = [
     title: "Stocks",
     items: [
       {
-        title: "Stock by Product",
-        icon: Package,
-        href: "/inventory/stock-overview",
+        title: "Stock Dashboard",
+        icon: BarChart3,
+        href: "/inventory/stock-dashboard",
       },
       {
         title: "Power-wise Inventory",
@@ -138,9 +137,9 @@ const NAV_SECTIONS: NavSection[] = [
         href: "/inventory/power-wise-stock",
       },
       {
-        title: "Stock Dashboard",
-        icon: BarChart3,
-        href: "/inventory/stock-dashboard",
+        title: "Stock Matrix",
+        icon: Package,
+        href: "/inventory/stock-matrix",
       },
       {
         title: "Stock Adjustments",
@@ -157,7 +156,6 @@ const NAV_SECTIONS: NavSection[] = [
         icon: FileText,
         href: "/inventory/stock-transactions",
       },
-      { title: "Smart Alerts", icon: Bell },
     ],
   },
   {

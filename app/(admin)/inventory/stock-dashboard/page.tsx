@@ -4,8 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, RefreshCw, Search } from "lucide-react";
 import { AdminPage } from "@/components/admin-shell";
-import { CardGridSkeleton, TableSkeleton } from "@/components/admin-skeletons";
-import { Badge } from "@/components/ui/badge";
+import { CardGridSkeleton } from "@/components/admin-skeletons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -76,7 +75,7 @@ export default function StockDashboardPage() {
             Refresh
           </Button>
           <Button asChild variant="outline" size="sm">
-            <Link href="/inventory/stock-overview">Stock by Product</Link>
+            <Link href="/inventory/stock-matrix">Stock by Product</Link>
           </Button>
           <Button asChild variant="outline" size="sm">
             <Link href="/inventory/power-wise-stock">Power-wise</Link>

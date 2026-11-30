@@ -136,7 +136,7 @@ export default function StockOverviewProductMatrixPage() {
           {error || "Product not found."}
         </div>
         <Button asChild variant="outline" size="sm">
-          <Link href="/inventory/stock-overview">
+          <Link href="/inventory/stock-matrix">
             <ArrowLeft className="size-4" />
             Back to Stock Overview
           </Link>
@@ -171,7 +171,7 @@ export default function StockOverviewProductMatrixPage() {
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <Button asChild variant="outline" size="sm" className="h-9">
-            <Link href="/inventory/stock-overview">
+            <Link href="/inventory/stock-matrix">
               <ArrowLeft className="size-4" />
               Stock Overview
             </Link>
