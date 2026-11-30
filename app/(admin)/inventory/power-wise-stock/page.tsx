@@ -181,7 +181,7 @@ export default function PowerWiseStockPage() {
           Refresh
         </Button>
         <Button asChild variant="outline" size="sm" className="h-9">
-          <Link href="/inventory/stock-overview">Stock by Product</Link>
+          <Link href="/inventory/stock-matrix">Stock by Product</Link>
         </Button>
       </div>
 

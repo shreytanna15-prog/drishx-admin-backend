@@ -9,7 +9,7 @@
 - Power-wise (separate slice): [POWER-WISE-INVENTORY.md](./POWER-WISE-INVENTORY.md)
 - Storefront / nav split: [STOREFRONT-CATALOG-AND-NAV-SPLIT.md](./STOREFRONT-CATALOG-AND-NAV-SPLIT.md)
 - Stock position math: [CLIENT-PLAN.md](./CLIENT-PLAN.md) §6, [DEVELOPER-GUIDE.md](./DEVELOPER-GUIDE.md) §6.1
-- Today's editable hub stays as **Stock by Product** (`/inventory/stock-overview`) — do not delete that code
+- Today's editable hub stays as **Stock Matrix** (`/inventory/stock-matrix`) — do not delete that code
 
 ---
 
@@ -45,9 +45,9 @@ Power-wise keeps its 4-state matrix (`OH / R / Av / Bl`). Dashboard matrix shows
 | 2 | **Three levels:** Dashboard (cards + tabs + parent table) → Variant sheet list → Matrix (Available only) |
 | 3 | Level 1 = **stat cards** (On-hand · Reserved · Available · Blocked · Active shortages · …) + **tables with tabs** |
 | 4 | Table tabs v1: **Top shortage** (active) + **Top selling** (disabled placeholder). No API for Top selling in v1 — tab structure only. |
-| 5 | Level 2 = **matrix sheets** of that parent (range+axis) — same grouping as Power-wise / Products / Stock by Product. Reuse power-wise variant list API. |
+| 5 | Level 2 = **matrix sheets** of that parent (range+axis) — same grouping as Power-wise / Products / Stock Matrix. Reuse power-wise variant list API. |
 | 6 | Level 3 = same catalog matrix shell, but cells show **Available only** — single value `x` per cell. Missing leaf → `0`. Cross/`allowed: false` cells stay `×`. |
-| 7 | Matrix cells are **read-only** — no Threshold/Target edit, no Add to Cart, no links back to Stock by Product for now. |
+| 7 | Matrix cells are **read-only** — no Threshold/Target edit, no Add to Cart, no links back to Stock Matrix for now. |
 | 8 | Table rows = **parent rows** with power-wise card columns (On-Hand · Available · Reserved · Active shortages · variant count), modified slightly for a table (add Product name + Family). |
 | 9 | **Do not move Run reorder** — Power-wise stays per its own doc; dashboard hosts nothing from Power-wise in this slice. |
 | 10 | **Reuse** power-wise backend APIs (`/api/admin/stock/power-wise/*`) — no new backend routes in this slice. |
@@ -62,7 +62,7 @@ Under **Stocks** (unchanged nav label):
 
 ```
 Stocks
-  ├── Stock by Product
+  ├── Stock Matrix
   ├── Power-wise Inventory
   ├── Stock Dashboard          ← THIS WORK (replace page)
   └── …
@@ -128,7 +128,7 @@ Same catalog matrix shell as Power-wise, but each valid cell shows **only Availa
 ┌─────────────────────────────────────────────────────────────┐
 │  ← Sheets    {range} · Axis · ADD columns summary           │
 ├─────────────────────────────────────────────────────────────┤
-│  Same family sheets as Products / Stock by Product          │
+│  Same family sheets as Products / Stock Matrix          │
 │  (SPH×CYL stubs; ADD / eye as data columns; colours)        │
 │  Cross gap cells = ×                                         │
 │                                                             │
@@ -143,7 +143,7 @@ Same catalog matrix shell as Power-wise, but each valid cell shows **only Availa
 
 | Behaviour | Detail |
 |-----------|--------|
-| Read-only | No Threshold/Target inputs; no Add to Cart; no export in v1; no links back to Stock by Product |
+| Read-only | No Threshold/Target inputs; no Add to Cart; no export in v1; no links back to Stock Matrix |
 | Cell UI | **Single value** = Available (not `OH / R / Av / Bl`). Missing leaf → `0`. |
 | Coverage | Same `buildCatalogMatrix` rules — all ADD/eye variants that share this range+axis |
 | Cross/`allowed: false` cells | `×` (no value) |
@@ -213,7 +213,7 @@ Skills: `drishx-repo`, `drishx-nextjs`, `drishx-client-api`.
 - [ ] Level 1: Top shortage tab shows **parent rows** (not leaf rows) with power-wise card columns
 - [ ] Level 1: parent row click → Level 2
 - [ ] Level 2: one row per power range + axis sheet (reuse power-wise grouping)
-- [ ] Level 3: same catalog matrix as Products / Stock by Product (ADD columns)
+- [ ] Level 3: same catalog matrix as Products / Stock Matrix (ADD columns)
 - [ ] Level 3: each valid cell shows **only Available** (single value `x`)
 - [ ] Level 3: missing leaf → `0`
 - [ ] Level 3: disabled cross cells remain `×`
@@ -227,7 +227,7 @@ Skills: `drishx-repo`, `drishx-nextjs`, `drishx-client-api`.
 - Run reorder on dashboard (stays where it is — not moved)
 - Top selling tab API / data (disabled v1)
 - Stock Adjustments / Checks / Transactions redesigns
-- Threshold/Target bulk row-column (stays on Stock by Product)
+- Threshold/Target bulk row-column (stays on Stock Matrix)
 - Export on dashboard matrix (deferred)
 
 ---

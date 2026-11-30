@@ -436,7 +436,7 @@ export default function LensProductParentDetailPage() {
 
       <div className="mb-3 flex items-center justify-end">
         <Button asChild variant="outline" size="sm">
-          <Link href={`/inventory/stock-overview/${product.id}`}>
+          <Link href={`/inventory/stock-matrix/${product.id}`}>
             Manage Stock Matrix →
           </Link>
         </Button>

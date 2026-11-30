@@ -36,11 +36,11 @@ export function resolveActiveTitle(
   if (pathMatchesRoute(pathname, "/inventory/storefront-catalog")) {
     return "Storefront Catalog";
   }
-  if (pathMatchesRoute(pathname, "/inventory/stock-overview")) {
-    return "Stock by Product";
+  if (pathMatchesRoute(pathname, "/inventory/stock-matrix")) {
+    return "Stock Matrix";
   }
   if (pathMatchesRoute(pathname, "/inventory/stock-dashboard")) {
-    return "Stock Dashboard / Audit";
+    return "Stock Dashboard";
   }
   if (pathMatchesRoute(pathname, "/inventory/power-wise-stock")) {
     return "Power-wise Inventory";
@@ -54,7 +54,6 @@ export function resolveActiveTitle(
   if (pathMatchesRoute(pathname, "/inventory/stock-checks")) {
     return "Stock Checks";
   }
-  if (pathMatchesRoute(pathname, "/inventory/stock-matrix")) return "Stock Matrix";
   if (pathMatchesRoute(pathname, "/procurement/suppliers")) return "Suppliers";
   if (pathMatchesRoute(pathname, "/inventory/attributes")) {
     return "Attributes";

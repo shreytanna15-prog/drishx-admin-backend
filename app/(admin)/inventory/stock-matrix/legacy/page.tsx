@@ -382,7 +382,7 @@ function StockOverviewContent() {
   }) {
     const query = new URLSearchParams({ type: params.lensType });
     if (params.defaultItem) query.set("item", params.defaultItem);
-    router.push(`/inventory/stock-overview/new?${query.toString()}`);
+    router.push(`/inventory/stock-matrix/new?${query.toString()}`);
   }
 
   function openEditLineModal(line: AdminCatalogProductLine) {

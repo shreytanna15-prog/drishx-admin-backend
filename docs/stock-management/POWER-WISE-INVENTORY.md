@@ -1,7 +1,7 @@
 # Power-wise Inventory (admin ops browse)
 
 **Document type:** Implementation handoff for engineers  
-**Status:** Built (admin) — 3-level browse + Excel/PDF; Stock by Product edit hub unchanged  
+**Status:** Built (admin) — 3-level browse + Excel/PDF; Stock Matrix edit hub unchanged  
 **Primary surface:** Admin panel only  
 **Repos:** `drishx-admin-backend` only (no web/mobile in this slice)
 
@@ -9,7 +9,7 @@
 - Product SoT: [`../product-catalog/`](../product-catalog/)
 - Stock position math: [CLIENT-PLAN.md](./CLIENT-PLAN.md) §6, [DEVELOPER-GUIDE.md](./DEVELOPER-GUIDE.md) §6.1  
 - Nav / Storefront (separate slice): [STOREFRONT-CATALOG-AND-NAV-SPLIT.md](./STOREFRONT-CATALOG-AND-NAV-SPLIT.md)  
-- Today’s editable Current/Threshold/Target hub stays as **Stock by Product** (`/inventory/stock-overview`) — do **not** delete that code; Power-wise is a different job (read-only stock states)
+- Today’s editable Current/Threshold/Target hub stays as **Stock Matrix** (`/inventory/stock-matrix`) — do **not** delete that code; Power-wise is a different job (read-only stock states)
 
 ---
 
@@ -26,13 +26,13 @@
 
 ## 0. Why this exists
 
-Client (Naman) clarified Power-wise vs Products & catalog / Stock by Product:
+Client (Naman) clarified Power-wise vs Products & catalog / Stock Matrix:
 
 | Screen | Purpose |
 |--------|---------|
 | **Products & catalog** | Create/edit parents + variants; setup matrix |
-| **Stock by Product** | Ops matrix with **Current / Threshold / Target** (editable rules) |
-| **Power-wise Inventory** | Walk-in / phone: “Do we have this stock?” — **read-only** On-hand · Reserved · Available · Blocked on **one range+axis matrix** (same sheets as Products / Stock by Product), with Excel/PDF download |
+| **Stock Matrix** | Ops matrix with **Current / Threshold / Target** (editable rules) |
+| **Power-wise Inventory** | Walk-in / phone: “Do we have this stock?” — **read-only** On-hand · Reserved · Available · Blocked on **one range+axis matrix** (same sheets as Products / Stock Matrix), with Excel/PDF download |
 
 Today’s `/inventory/power-wise-stock` is a **flat leaf table** with editable min/target + **Run reorder**. That UX is **replaced entirely** by the 3-level flow below. Run reorder moves to **Stock Dashboard** in a later slice — for this slice: **remove Run reorder from Power-wise** only (do not build dashboard move here unless already trivial).
 
@@ -45,14 +45,14 @@ Today’s `/inventory/power-wise-stock` is a **flat leaf table** with editable m
 | 1 | **3 levels:** Parent stock cards → Range+axis sheet list → Read-only catalog matrix |
 | 2 | Level 1 = **one grid of all parent stock cards** + attribute filters (including Family). Not Storefront cards; not a clone of Products & catalog cards — **stock-flavoured**. |
 | 3 | Level 2 = **matrix sheets** of that parent — one row per **power range + axis** (ADD/eye are columns, not rows); search / axis filter |
-| 4 | Level 3 = same family-aware **2D matrix shell** as Stock by Product `[id]`, but cells show **four read-only** values only |
+| 4 | Level 3 = same family-aware **2D matrix shell** as Stock Matrix `[id]`, but cells show **four read-only** values only |
 | 5 | Cell values: **On-hand / Reserved / Available / Blocked** — **one line** per cell as `x / x / x / x` (same formulas as Stock Dashboard / `catalogAvailable`) |
 | 6 | No **Incoming** / open PO on this matrix in v1 |
 | 7 | Valid matrix cells with no DB leaf yet → show **all four as 0** |
 | 8 | Cross / `allowed: false` cells stay disabled × (no stock values) — same as catalog matrix |
 | 9 | Download **Excel + PDF** for **that range+axis sheet only** (not whole parent, not all products) |
 | 10 | **Remove Run reorder** (and min/target editing) from Power-wise |
-| 11 | **Do not delete** Stock by Product / threshold-target / bulk-select code — leave for later; just don’t surface edit/reorder on Power-wise |
+| 11 | **Do not delete** Stock Matrix / threshold-target / bulk-select code — leave for later; just don’t surface edit/reorder on Power-wise |
 | 12 | **Replace** today’s flat Power-wise page entirely (same base route `/inventory/power-wise-stock`) |
 | 13 | **Admin only** — no web/mobile |
 | 14 | Reuse existing stock position APIs/libs; prefer thin new routes/UI over new stock identity |
@@ -65,7 +65,7 @@ Under **Stocks** (see Storefront nav-split doc):
 
 ```
 Stocks
-  ├── Stock by Product          ← Current/Threshold/Target (unchanged this slice)
+  ├── Stock Matrix          ← Current/Threshold/Target (unchanged this slice)
   ├── Power-wise Inventory      ← THIS WORK (replace UI)
   ├── Stock Dashboard / Audit
   └── …
@@ -100,7 +100,7 @@ Patterns: `AdminPage`, brand tokens, `AdminSelect`, skeletons, lucide. Matrix: r
 ┌─────────────────────────────────────────────────────────────┐
 │  Power-wise Inventory                                       │
 │  Find a product → pick a variant → view stock by power.     │
-│  Read-only. For threshold/target use Stock by Product.      │
+│  Read-only. For threshold/target use Stock Matrix.      │
 ├─────────────────────────────────────────────────────────────┤
 │  Search…  Family ▾  Base ▾  Coating ▾  … (attributes)       │
 ├─────────────────────────────────────────────────────────────┤
@@ -142,7 +142,7 @@ Click card → Level 2.
 └─────────────────────────────────────────────────────────────┘
 ```
 
-- One row per **catalog matrix sheet** = **power range + axis** (same grouping as `buildCatalogMatrix` / Products / Stock by Product).  
+- One row per **catalog matrix sheet** = **power range + axis** (same grouping as `buildCatalogMatrix` / Products / Stock Matrix).  
 - **Do not** list one row per ADD or eye SKU — those are **columns inside** the matrix.  
 - Include inactive behind a toggle if useful; default active.  
 - Click row → Level 3 for that sheet (URL may use a representative `variantId`; API expands all ADD/eye siblings).
@@ -159,7 +159,7 @@ Click card → Level 2.
 │  Cells: On-hand / Reserved / Available / Blocked (read-only)│
 │  Display: one line →  12 / 2 / 10 / 0                      │
 ├─────────────────────────────────────────────────────────────┤
-│  Same family sheets as Products / Stock by Product          │
+│  Same family sheets as Products / Stock Matrix          │
 │  (SPH×CYL stubs; ADD / eye as data columns; colours)        │
 │  Cross gap cells = ×                                        │
 │                                                             │
@@ -178,7 +178,7 @@ Click card → Level 2.
 | Coverage | Same `buildCatalogMatrix` rules as catalog — **all ADD/eye variants** that share this power range + axis |
 | Cell UI | **Single line** `onHand / reserved / available / blocked` (never wrap to two lines). Missing leaf → `0 / 0 / 0 / 0` |
 | Download | Excel + PDF of **this** matrix; export text matches the same four values |
-| Navigation | Link optional: “Edit thresholds on Stock by Product” → `/inventory/stock-overview/[productId]` (nice-to-have) |
+| Navigation | Link optional: “Edit thresholds on Stock Matrix” → `/inventory/stock-matrix/[productId]` (nice-to-have) |
 
 ---
 
@@ -222,7 +222,7 @@ Do **not** leave the old flat table as a hidden default. Replace entirely.
 | **P2** | Range+axis sheet list API + Level 2 UI | Can open one matrix sheet |
 | **P3** | Matrix API + read-only matrix UI (four states, zeros, cross ×) | Walk-in view works |
 | **P4** | Excel + PDF export for that matrix | Downloads match on-screen cells |
-| **P5** | Polish: empty states, loading skeletons, optional link to Stock by Product | Slice complete |
+| **P5** | Polish: empty states, loading skeletons, optional link to Stock Matrix | Slice complete |
 
 **Do not** rewrite CLIENT-PLAN / DEVELOPER-GUIDE in the implementer PR.
 
@@ -233,7 +233,7 @@ Do **not** leave the old flat table as a hidden default. Replace entirely.
 | Area | Path |
 |------|------|
 | Current Power-wise (replace) | `app/(admin)/inventory/power-wise-stock/page.tsx` |
-| Stock by Product matrix (reference UI, keep) | `app/(admin)/inventory/stock-overview/[id]/page.tsx`, `components/catalog/catalog-matrix-panel.tsx` |
+| Stock Matrix matrix (reference UI, keep) | `app/(admin)/inventory/stock-matrix/[id]/page.tsx`, `components/catalog/catalog-matrix-panel.tsx` |
 | Position / reserved | `app/lib/catalog/catalog-stock-position.ts`, `catalog-stock-position-core.ts`, `catalog-stock-adjustment-core.ts` |
 | Dashboard aggregates (same four) | `app/(admin)/inventory/stock-dashboard/page.tsx`, overview API |
 | Client stock API | `app/lib/admin-stock.ts` |
@@ -248,7 +248,7 @@ Skills: `drishx-repo`, `drishx-nextjs`, `drishx-prisma`, `drishx-api-auth-audit`
 - [ ] Level 1: parent stock cards with On-hand · Available · Reserved · Active shortages + variant count  
 - [ ] Attribute filters (incl. family) + search on Level 1  
 - [ ] Level 2: one row per **power range + axis** sheet (ADD/eye summarized, not separate rows)  
-- [ ] Level 3: same catalog matrix as Products / Stock by Product (ADD columns); four read-only states per valid cell  
+- [ ] Level 3: same catalog matrix as Products / Stock Matrix (ADD columns); four read-only states per valid cell  
 - [ ] Each cell shows **one line** `onHand / reserved / available / blocked` (not two stacked pairs)  
 - [ ] Missing leaf → `0 / 0 / 0 / 0`  
 - [ ] Disabled cross cells remain non-stock  
@@ -258,7 +258,7 @@ Skills: `drishx-repo`, `drishx-nextjs`, `drishx-prisma`, `drishx-api-auth-audit`
 - [ ] No Run reorder on Power-wise  
 - [ ] No Threshold/Target edit on Power-wise  
 - [ ] Old flat Power-wise table gone  
-- [ ] Stock by Product / rule-edit code still present elsewhere  
+- [ ] Stock Matrix / rule-edit code still present elsewhere  
 - [ ] Admin only; no web/mobile changes  
 - [ ] No CLIENT-PLAN / DEVELOPER-GUIDE rewrite by implementer  
 
@@ -267,7 +267,7 @@ Skills: `drishx-repo`, `drishx-nextjs`, `drishx-prisma`, `drishx-api-auth-audit`
 - Storefront Catalog / shop cutover  
 - Moving Run reorder onto Dashboard UI (remove from Power-wise only; dashboard host can be a follow-up)  
 - Stock Adjustments / Checks redesign  
-- Threshold/Target bulk row-column (stays on Stock by Product later)  
+- Threshold/Target bulk row-column (stays on Stock Matrix later)  
 - Incoming on Power-wise matrix  
 
 ---
@@ -277,10 +277,10 @@ Skills: `drishx-repo`, `drishx-nextjs`, `drishx-prisma`, `drishx-api-auth-audit`
 1. Exact path vs query for Level 2/3 URLs.  
 2. PDF library choice (match whatever reports already use if present).  
 3. Whether Level 2 shows per-variant rolled-up available.  
-4. Optional deep-link to Stock by Product for threshold edits.
+4. Optional deep-link to Stock Matrix for threshold edits.
 
 ---
 
 ## 11. One-line brief
 
-> Replace flat Power-wise with parent stock cards → range+axis sheet list → read-only matrix using the **same** `buildCatalogMatrix` sheets as Products / Stock by Product (ADD as columns); each cell one line `OH / R / Av / Bl` (zeros for empty cells); Excel+PDF for that matrix only; remove Run reorder and rule editing from this module; leave Stock by Product triad editing code intact; admin only. Implement from **this** file — do not rewrite CLIENT-PLAN / DEVELOPER-GUIDE.
+> Replace flat Power-wise with parent stock cards → range+axis sheet list → read-only matrix using the **same** `buildCatalogMatrix` sheets as Products / Stock Matrix (ADD as columns); each cell one line `OH / R / Av / Bl` (zeros for empty cells); Excel+PDF for that matrix only; remove Run reorder and rule editing from this module; leave Stock Matrix triad editing code intact; admin only. Implement from **this** file — do not rewrite CLIENT-PLAN / DEVELOPER-GUIDE.

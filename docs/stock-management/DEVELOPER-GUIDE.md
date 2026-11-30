@@ -10,9 +10,9 @@
 
 **Locked stock identity:** `(lensProductVariantId, sph, cyl)` — axis / ADD / eye / parent attrs / range come from the variant (+ parent). Do **not** key stock by parent + duplicated optical dims.
 
-**Source of truth:** new multi-layer catalog (`LensProduct` / variants / `catalog-matrix.ts` + `CatalogMatrixPanel`). Catalog detail (`/inventory/products-catalog/[id]`) stays **read-only** for product setup; live editable stock matrix lives at **`/inventory/stock-overview/[id]`** (with Cross Style B `allowed: false` → disabled ×).
+**Source of truth:** new multi-layer catalog (`LensProduct` / variants / `catalog-matrix.ts` + `CatalogMatrixPanel`). Catalog detail (`/inventory/products-catalog/[id]`) stays **read-only** for product setup; live editable stock matrix lives at **`/inventory/stock-matrix/[id]`** (with Cross Style B `allowed: false` → disabled ×).
 
-**Do not touch (this phase):** `/inventory/stock-matrix`, `app/lib/stock-matrix.ts` band expansion for cross, or legacy lens-table identity — leave until cutover / redirect. All new stock matrix work goes on `/inventory/stock-overview/[id]`.
+**Do not touch (this phase):** `/inventory/stock-matrix`, `app/lib/stock-matrix.ts` band expansion for cross, or legacy lens-table identity — leave until cutover / redirect. All new stock matrix work goes on `/inventory/stock-matrix/[id]`.
 
 ---
 
@@ -82,7 +82,7 @@ LensFamily / Base / Material? / Index? / Coating? / Color? / Diameter? / Progres
 | Services | `app/lib/admin-procurement.ts`, `procurement-requests.ts`, `procurement-rules.ts`, `procurement-documents.ts`, `procurement-lens.ts` |
 | Reorder UI | `app/(admin)/inventory/power-wise-stock/page.tsx` |
 | Stock matrix (legacy — **leave alone** this phase) | `app/(admin)/inventory/stock-matrix/`, `app/lib/stock-matrix.ts` — not SoT; later redirect to catalog parent |
-| Stock overview | `app/(admin)/inventory/stock-overview/` |
+| Stock Matrix | `app/(admin)/inventory/stock-matrix/` |
 | Requests queue | `app/(admin)/procurement/requests/` |
 | Order shortage queue | `app/(admin)/orders/procurement/` |
 | Suppliers | `app/(admin)/procurement/suppliers/` |
@@ -214,8 +214,8 @@ Consolidate into a dedicated **Stock & Procurement** section in the admin sideba
 
 | Screen | Target Route | Action & Specifications |
 |--------|--------------|-------------------------|
-| **Stock Overview** | `/inventory/stock-overview` | **Product Card Browser**: Displays product cards (catalog parent level) with stock figures (on-hand, available, reserved, active shortages). Clicking a card navigates directly to that product's live **2D Excel matrix** (`/inventory/stock-overview/[id]`). |
-| **Stock Matrix (Live)** | `/inventory/stock-overview/[id]` | Dedicated operational 2D Excel matrix (`CatalogMatrixPanel`, `editable`) with bulk selection, bulk Threshold/Target, shortage highlights, and **Add to Cart**. (`/inventory/products-catalog/[id]` stays read-only.) |
+| **Stock Matrix** | `/inventory/stock-matrix` | **Product Card Browser**: Displays product cards (catalog parent level) with stock figures (on-hand, available, reserved, active shortages). Clicking a card navigates directly to that product's live **2D Excel matrix** (`/inventory/stock-matrix/[id]`). |
+| **Stock Matrix (Live)** | `/inventory/stock-matrix/[id]` | Dedicated operational 2D Excel matrix (`CatalogMatrixPanel`, `editable`) with bulk selection, bulk Threshold/Target, shortage highlights, and **Add to Cart**. (`/inventory/products-catalog/[id]` stays read-only.) |
 | **Power-wise Inventory** | `/inventory/power-wise-stock` | Searchable flat table listing all valid power leaves (SPH/CYL) for all catalog products (including 0-stock unstocked leaves). Row-level threshold/target editing, Add to Cart, + Run Reorder. |
 | **Stock Dashboard / Audit** | `/inventory/stock-dashboard` | High-level summary KPI cards (total on-hand, reserved, available, blocked, open PO) and top shortage alerts. |
 | **Stock Adjustments** | `/inventory/stock-adjustments` | Controlled single & bulk-queue ± adjustment with mandatory reason codes, negative available guard, and audit trail. |
@@ -226,7 +226,7 @@ Consolidate into a dedicated **Stock & Procurement** section in the admin sideba
 | **Suppliers** | `/procurement/suppliers` | Vendor management and terms. |
 
 ### 5.1 Power Matrix Integration (2D Excel Grid)
-- **Hub**: `/inventory/stock-overview/[id]` (1-click from any product card in Stock Overview; `/inventory/products-catalog/[id]` stays read-only).
+- **Hub**: `/inventory/stock-matrix/[id]` (1-click from any product card in Stock Matrix; `/inventory/products-catalog/[id]` stays read-only).
 - **Behavior**: Renders `CatalogMatrixPanel` with live `Current / Threshold / Target` triad per cell.
 - **Unstocked Leaves**: Any valid cell with no database row must display `Current: 0` (never omitted from the grid).
 - **Bulk / Multi-cell Reordering**: Admin can toggle **Bulk select** to pick cells, rows, columns, or shortages on the sheet to bulk-set Threshold/Target or send into the Procurement Cart.

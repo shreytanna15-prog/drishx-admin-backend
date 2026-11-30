@@ -105,7 +105,7 @@ function buildStockOverviewHref(
 ) {
   const params = new URLSearchParams({ type: lensType });
   if (defaultItem) params.set("item", defaultItem);
-  return `/inventory/stock-overview?${params.toString()}`;
+  return `/inventory/stock-matrix?${params.toString()}`;
 }
 
 function AddLensForm({
@@ -732,7 +732,7 @@ function NewStockLensContent() {
       <AdminPage title="Add product" subtitle="Inventory · Stock Overview">
         <div className="mb-5">
           <Link
-            href="/inventory/stock-overview"
+            href="/inventory/stock-matrix"
             className="inline-flex items-center gap-1.5 text-sm font-semibold text-(--brand-link) hover:underline"
           >
             <ArrowLeft className="size-4" />

@@ -52,7 +52,7 @@ const QUICK_LINKS = [
   { href: "/orders/dispatch", label: "Dispatch", icon: Truck },
   { href: "/orders/procurement", label: "Procurement", icon: ShoppingCart },
   { href: "/returns", label: "Returns", icon: Undo2 },
-  { href: "/inventory/stock-overview", label: "Stock", icon: Warehouse },
+  { href: "/inventory/stock-matrix", label: "Stock", icon: Warehouse },
   { href: "/finance/invoices", label: "Invoices", icon: Receipt },
   { href: "/finance/expenses", label: "Expenses", icon: Wallet },
   { href: "/clients", label: "Clients", icon: Users },
@@ -193,7 +193,7 @@ export function AdminDashboard() {
           : null,
         data.attention.outOfStock + data.attention.lowStock > 0
           ? {
-              href: "/inventory/stock-overview",
+              href: "/inventory/stock-matrix",
               label: "Low / OOS stock",
               count: data.attention.outOfStock + data.attention.lowStock,
             }
