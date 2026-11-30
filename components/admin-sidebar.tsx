@@ -138,7 +138,7 @@ const NAV_SECTIONS: NavSection[] = [
         href: "/inventory/power-wise-stock",
       },
       {
-        title: "Stock Dashboard / Audit",
+        title: "Stock Dashboard",
         icon: BarChart3,
         href: "/inventory/stock-dashboard",
       },

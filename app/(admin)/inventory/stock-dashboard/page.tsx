@@ -2,11 +2,12 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, RefreshCw } from "lucide-react";
+import { AlertTriangle, RefreshCw, Search } from "lucide-react";
 import { AdminPage } from "@/components/admin-shell";
 import { CardGridSkeleton, TableSkeleton } from "@/components/admin-skeletons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   Table,
   TableBody,
@@ -19,12 +20,17 @@ import { AdminApiError } from "@/app/lib/admin-api";
 import {
   fetchCatalogStockOverview,
   type CatalogStockOverview,
+  type CatalogStockProductCard,
 } from "@/app/lib/admin-stock";
 
-export default function CatalogStockDashboardPage() {
+type TabKey = "shortage" | "selling";
+
+export default function StockDashboardPage() {
   const [overview, setOverview] = useState<CatalogStockOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<TabKey>("shortage");
+  const [q, setQ] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -45,10 +51,24 @@ export default function CatalogStockDashboardPage() {
     void load();
   }, [load]);
 
+  const cards = overview?.productCards ?? [];
+  const filteredCards = q.trim()
+    ? cards.filter((c) =>
+        c.name.toLowerCase().includes(q.trim().toLowerCase())
+      )
+    : cards;
+  const shortageRows = [...filteredCards]
+    .filter((c) => c.activeShortagesCount > 0)
+    .sort(
+      (a, b) =>
+        b.activeShortagesCount - a.activeShortagesCount ||
+        a.totalAvailable - b.totalAvailable
+    );
+
   return (
     <AdminPage
-      title="Stock Dashboard & Audit"
-      subtitle="Physical on-hand, reserved, blocked, and top shortage alerts across all catalog leaves."
+      title="Stock Dashboard"
+      subtitle="KPIs + top shortage / top selling analytics. Drill into a product → variant → Available-only matrix."
       actions={
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" onClick={() => void load()}>
@@ -56,9 +76,9 @@ export default function CatalogStockDashboardPage() {
             Refresh
           </Button>
           <Button asChild variant="outline" size="sm">
-            <Link href="/inventory/stock-overview">Product Cards</Link>
+            <Link href="/inventory/stock-overview">Stock by Product</Link>
           </Button>
-          <Button asChild size="sm">
+          <Button asChild variant="outline" size="sm">
             <Link href="/inventory/power-wise-stock">Power-wise</Link>
           </Button>
         </div>
@@ -70,6 +90,7 @@ export default function CatalogStockDashboardPage() {
         <CardGridSkeleton />
       ) : (
         <div className="space-y-6">
+          {/* Stat cards */}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <StatCard label="Total On-Hand" value={overview.onHandSum} />
             <StatCard label="Reserved" value={overview.reservedSum} />
@@ -88,74 +109,110 @@ export default function CatalogStockDashboardPage() {
             />
           </div>
 
+          {/* Tables with tabs */}
           <div className="rounded-lg border border-(--brand-card-border) bg-(--brand-card)">
-            <div className="flex items-center justify-between border-b border-(--brand-card-border) px-4 py-3">
-              <h2 className="text-sm font-semibold text-(--brand-text)">
-                Top shortages
-              </h2>
-              <Badge variant="secondary">{overview.topShortages.length}</Badge>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-(--brand-card-border) px-4 py-3">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setTab("shortage")}
+                  className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                    tab === "shortage"
+                      ? "bg-(--brand-primary)/10 text-(--brand-primary)"
+                      : "text-(--brand-text-muted) hover:text-(--brand-text)"
+                  }`}
+                >
+                  Top shortage
+                </button>
+                <button
+                  type="button"
+                  disabled
+                  title="Coming soon"
+                  className="cursor-not-allowed rounded-md px-3 py-1.5 text-sm font-medium text-(--brand-text-muted)/40"
+                >
+                  Top selling
+                </button>
+              </div>
+              <div className="relative min-w-50">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-(--brand-text-muted)" />
+                <Input
+                  className="h-8 pl-8"
+                  placeholder="Search products…"
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                />
+              </div>
             </div>
-            {overview.topShortages.length === 0 ? (
-              <p className="px-4 py-8 text-sm text-(--brand-text-muted)">
-                No leaves at or below threshold.
-              </p>
-            ) : loading ? (
-              <TableSkeleton rows={5} />
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>SKU</TableHead>
-                    <TableHead>Family</TableHead>
-                    <TableHead className="text-right">Available</TableHead>
-                    <TableHead className="text-right">Threshold</TableHead>
-                    <TableHead className="text-right">Target</TableHead>
-                    <TableHead className="text-right">Incoming</TableHead>
-                    <TableHead>Open PO</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {overview.topShortages.map((row) => (
-                    <TableRow key={row.id}>
-                      <TableCell>
-                        <Link
-                          href={`/inventory/stock-overview/${row.productId}`}
-                          className="font-medium text-(--brand-text) hover:underline"
-                        >
-                          {row.skuCode}
-                        </Link>
-                        <div className="text-xs text-(--brand-text-muted)">
-                          {row.name}
-                        </div>
-                      </TableCell>
-                      <TableCell>{row.family}</TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        <span className="inline-flex items-center gap-1 text-amber-700">
-                          <AlertTriangle className="size-3.5" />
-                          {row.available}
-                        </span>
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {row.minStock}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {row.targetStock}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {row.incoming}
-                      </TableCell>
-                      <TableCell>
-                        {row.openPoPublicId ? (
-                          <Badge variant="outline">{row.openPoPublicId}</Badge>
-                        ) : (
-                          "—"
-                        )}
-                      </TableCell>
+
+            {tab === "shortage" ? (
+              shortageRows.length === 0 ? (
+                <p className="px-4 py-8 text-sm text-(--brand-text-muted)">
+                  No products with active shortages.
+                </p>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Product</TableHead>
+                      <TableHead>Family</TableHead>
+                      <TableHead className="text-right">Variants</TableHead>
+                      <TableHead className="text-right">On-Hand</TableHead>
+                      <TableHead className="text-right">Available</TableHead>
+                      <TableHead className="text-right">Reserved</TableHead>
+                      <TableHead className="text-right">Shortages</TableHead>
+                      <TableHead />
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
+                  </TableHeader>
+                  <TableBody>
+                    {shortageRows.map((row) => (
+                      <TableRow key={row.productId}>
+                        <TableCell>
+                          <Link
+                            href={`/inventory/stock-dashboard/${row.productId}`}
+                            className="font-medium text-(--brand-text) hover:underline"
+                          >
+                            {row.name}
+                          </Link>
+                          <div className="text-xs text-(--brand-text-muted)">
+                            {[row.baseName, row.materialName, row.coatingName, row.colorName]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </div>
+                        </TableCell>
+                        <TableCell>{row.familyCode}</TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {row.variantCount}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {row.totalOnHand}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums text-emerald-700 dark:text-emerald-400">
+                          {row.totalAvailable}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {row.totalReserved}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          <span className="inline-flex items-center gap-1 text-amber-700">
+                            <AlertTriangle className="size-3.5" />
+                            {row.activeShortagesCount}
+                          </span>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button asChild size="sm" variant="outline">
+                            <Link
+                              href={`/inventory/stock-dashboard/${row.productId}`}
+                            >
+                              Open variants
+                            </Link>
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )
+            ) : null}
           </div>
         </div>
       )}
