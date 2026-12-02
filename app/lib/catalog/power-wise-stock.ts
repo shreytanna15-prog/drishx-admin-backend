@@ -703,3 +703,144 @@ export async function exportPowerWiseVariantMatrix(
     contentType: "application/pdf",
   };
 }
+export async function exportStockAdjustmentVariantMatrix(
+  productId: string,
+  variantId: string,
+  format: "xlsx" | "pdf"
+): Promise<{ buffer: Buffer; fileName: string; contentType: string }> {
+  const data = await getPowerWiseVariantMatrix(productId, variantId);
+  const stamp = new Date().toISOString().slice(0, 10);
+  const base = `stock-adjustment-${data.skuCode.replace(/[^\w.-]+/g, "_")}-${stamp}`;
+
+  if (format === "xlsx") {
+    const buffer = await exportSheetsToXlsxBuffer([
+      {
+        name: data.skuCode.slice(0, 31) || "Matrix",
+        headers: [
+          "SKU",
+          data.skuCode,
+          "Range",
+          data.rangeLabel,
+          "Axis",
+          data.axis != null ? String(data.axis) : "",
+          "Eye",
+          data.eyes.join(", "),
+          "ADD",
+          data.additions.map((n) => n.toFixed(2)).join(", "),
+        ],
+        rows: [
+          ["Available (live) per cell"],
+          [],
+          ...adjustmentExportRows(data),
+        ],
+      },
+    ]);
+    return {
+      buffer,
+      fileName: `${base}.xlsx`,
+      contentType:
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    };
+  }
+
+  const doc = new PdfDocument();
+  let page = doc.addPage();
+  let y = 40;
+  const left = 36;
+  const writeLine = (text: string, opts?: { bold?: boolean; size?: number }) => {
+    if (y > A4_HEIGHT - 48) {
+      page = doc.addPage();
+      y = 40;
+    }
+    page.text(left, y, text, {
+      size: opts?.size ?? 9,
+      bold: opts?.bold,
+      maxWidth: A4_WIDTH - left * 2,
+    });
+    y += opts?.size ? opts.size + 4 : 12;
+  };
+
+  writeLine("Stock Adjustment - matrix", { bold: true, size: 12 });
+  writeLine(`${data.skuCode} . ${data.name}`);
+  writeLine(
+    `Range ${data.rangeLabel}${data.axis != null ? ` . Axis ${data.axis}` : ""}${
+      data.eyes.length > 0 ? ` . Eye ${data.eyes.join(", ")}` : ""
+    }${
+      data.additions.length > 0
+        ? ` . ADD ${data.additions.map((n) => n.toFixed(2)).join(", ")}`
+        : ""
+    }`
+  );
+  writeLine("Cells: Available (live)");
+  y += 6;
+
+  for (const sheet of data.matrix.sheets) {
+    writeLine(sheet.title, { bold: true, size: 10 });
+    for (const row of sheet.rows) {
+      const stub = sheet.stubColumns
+        .map((s) => `${s.label} ${row.stub[s.key] ?? "-"}`)
+        .join(" ");
+      const parts: string[] = [];
+      for (const col of sheet.dataColumns) {
+        const cell = row.cells[col.key];
+        if (!cell || !cell.allowed) {
+          parts.push(`${col.label}=x`);
+          continue;
+        }
+        if (!cell.present || !cell.variantId) continue;
+        const key = encodeStockLeafKey(
+          cell.variantId,
+          cell.cellKey.sph,
+          cell.cellKey.cyl
+        );
+        const leaf = data.leaves[key] ?? zeroPowerWiseCell();
+        parts.push(`${col.label}=${leaf.available}`);
+      }
+      if (parts.length > 0) writeLine(`${stub}  ${parts.join("  ")}`);
+    }
+    y += 4;
+  }
+
+  return {
+    buffer: doc.toBuffer(),
+    fileName: `${base}.pdf`,
+    contentType: "application/pdf",
+  };
+}
+
+function adjustmentExportRows(data: PowerWiseVariantMatrix): Array<Array<string | number | null>> {
+  const rows: Array<Array<string | number | null>> = [];
+  for (const sheet of data.matrix.sheets) {
+    rows.push([`Sheet: ${sheet.title}`]);
+    rows.push([
+      ...sheet.stubColumns.map((s) => s.label),
+      ...sheet.dataColumns.map((c) => c.label),
+    ]);
+    for (const row of sheet.rows) {
+      const line: Array<string | number | null> = sheet.stubColumns.map(
+        (stub) => row.stub[stub.key] ?? "-"
+      );
+      for (const col of sheet.dataColumns) {
+        const cell = row.cells[col.key];
+        if (!cell || !cell.allowed) {
+          line.push("x");
+          continue;
+        }
+        if (!cell.present || !cell.variantId) {
+          line.push("");
+          continue;
+        }
+        const key = encodeStockLeafKey(
+          cell.variantId,
+          cell.cellKey.sph,
+          cell.cellKey.cyl
+        );
+        const leaf = data.leaves[key] ?? zeroPowerWiseCell();
+        line.push(leaf.available);
+      }
+      rows.push(line);
+    }
+    rows.push([]);
+  }
+  return rows;
+}

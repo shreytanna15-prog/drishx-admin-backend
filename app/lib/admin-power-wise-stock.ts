@@ -175,3 +175,14 @@ export async function downloadPowerWiseVariantExport(
     `power-wise-matrix.${format === "xlsx" ? "xlsx" : "pdf"}`
   );
 }
+
+export async function downloadStockAdjustmentVariantExport(
+  productId: string,
+  variantId: string,
+  format: "xlsx" | "pdf"
+) {
+  await downloadAuthenticatedFile(
+    `/api/admin/stock/adjustments/${productId}/variants/${variantId}/export?format=${format}`,
+    `stock-adjustment-matrix.${format === "xlsx" ? "xlsx" : "pdf"}`
+  );
+}
