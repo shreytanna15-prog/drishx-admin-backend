@@ -281,9 +281,14 @@ function pdfLiteral(winAnsi: string): string {
 }
 
 export class PdfPage {
-  readonly width = A4_WIDTH;
-  readonly height = A4_HEIGHT;
+  readonly width: number;
+  readonly height: number;
   private readonly ops: string[] = [];
+
+  constructor(width: number = A4_WIDTH, height: number = A4_HEIGHT) {
+    this.width = width;
+    this.height = height;
+  }
 
   text(x: number, y: number, str: string, opts: TextOptions = {}): void {
     const size = opts.size ?? 10;
@@ -346,8 +351,10 @@ export class PdfDocument {
 
   constructor(private readonly info: PdfDocumentInfo = {}) {}
 
-  addPage(): PdfPage {
-    const page = new PdfPage();
+  addPage(options?: { landscape?: boolean }): PdfPage {
+    const page = options?.landscape
+      ? new PdfPage(A4_HEIGHT, A4_WIDTH)
+      : new PdfPage();
     this.pages.push(page);
     return page;
   }
