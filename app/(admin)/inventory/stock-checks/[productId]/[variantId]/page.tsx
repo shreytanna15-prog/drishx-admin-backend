@@ -21,7 +21,7 @@ import {
   type CatalogStockCheckSession,
 } from "@/app/lib/admin-stock";
 import {
-  downloadPowerWiseVariantExport,
+  downloadStockCheckCountExport,
   fetchPowerWiseVariantMatrix,
   type PowerWiseVariantMatrix,
 } from "@/app/lib/admin-power-wise-stock";
@@ -75,7 +75,7 @@ export default function StockCheckMatrixPage() {
     setExporting(format);
     setExportError(null);
     try {
-      await downloadPowerWiseVariantExport(productId, variantId, format);
+      await downloadStockCheckCountExport(productId, variantId, format);
     } catch (err) {
       setExportError(
         err instanceof AdminApiError

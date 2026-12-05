@@ -32,10 +32,26 @@ Client (Naman) clarified two distinct jobs that share the same find-flow:
 
 | Screen | Purpose |
 |--------|---------|
-| **Stock Check** | Physical audit: freeze range(s) → download Excel/PDF (Available + blank actual per cell) → staff count offline → resolve discrepancies via Adjustments |
-| **Stock Adjustment** | Edit on-hand qty with reason — single cell or bulk row/column — with Excel import/export |
+| **Stock Check** | Physical audit: freeze range(s) → download shared Available/Counted Excel (PDF companion) → staff fills Counted offline → import that file on Adjustment Level 2 |
+| **Stock Adjustment** | Edit on-hand qty with reason — single cell or bulk row/column — plus **sheet-scoped** Excel import of the Stock Check workbook |
 
 Both use the same `Filter card → Parent list → Variant sheets → Matrix` skeleton. Only the matrix behaviour differs.
+
+### Shared Excel roundtrip (locked)
+
+```
+Stock Check L3 ──export xlsx──► Available/Counted matrix workbook
+                                      │ staff fills Counted
+                                      ▼
+Stock Adjustment L2 ──import──► diff vs DB Available → report → adjustments
+```
+
+- **One file format** for Check export and Adjustment import (byte-compatible layout).
+- Header: row 1 product name (merged, centered); row 2 SKU; row 3 machine meta (`productId`, `variantId`, `groupKey`, `rangeLabel`, `axis`).
+- Body: exact `buildCatalogMatrix` geometry; each data column splits into **Available** + **Counted**. Disallowed cells = `×` in both.
+- Import lives on **Adjustment Level 2** (per sheet row), not parent Level 1. Reason defaults to `physical_mismatch`.
+- Skip cells where Counted is blank or equals current Available; apply only diffs. Return a human-readable report (`label`, before, after, Δ).
+- Shared lib: `app/lib/catalog/stock-matrix-workbook.ts`. Check export route: `GET /api/admin/stock/check-export/:productId/:variantId`. Import: `POST /api/admin/stock/adjustments/import` with `file` + `productId` + `variantId`.
 
 ### Current code state (what exists today)
 
@@ -63,8 +79,8 @@ The **business logic and audit trail already exist**. This slice replaces the **
 | 6 | **Stock Check matrix cells:** Available only (live) + blank actual column for download (`x / _`). Cross/`allowed: false` cells = `×`. |
 | 7 | **Stock Adjustment matrix cells:** Available (live, read-only reference) + editable on-hand input. No per-cell reason text. |
 | 8 | **Freeze batch** (Stock Check only): cart-like — select multiple ranges → freeze (snapshot on-hand) → download all sheets → staff counts → unfreeze/resolve via Adjustments. Show freeze status clearly. |
-| 9 | **Stock Adjustment edit modes:** (a) single cell click → type qty + reason → save; (b) bulk row/column select → one reason + qty → applies to all selected cells; (c) Excel import for bulk |
-| 10 | **Reason:** one reason per save action (not per cell). |
+| 9 | **Stock Adjustment edit modes:** (a) single cell click → type qty + reason → save; (b) bulk row/column select → one reason + qty → applies to all selected cells; (c) **sheet-scoped Excel import** of the shared Stock Check Available/Counted workbook on Level 2 |
+| 10 | **Reason:** one reason per save action (not per cell). Import reason = `physical_mismatch`. |
 | 11 | **Audit:** each leaf change creates an audited adjustment record (qty before → after, reason, user, timestamp). |
 | 12 | **Finance link:** deferred (not this phase). |
 | 13 | **Admin only** — no web/mobile. |
@@ -122,12 +138,12 @@ Stock Adjustment matrix shows `available` as reference + editable on-hand.
 │  [Freeze selected (N)]  [Frozen batches ▾]  [Download all]         │
 ├─────────────────────────────────────────────────────────────────────┤
 │  Parent rows (table):                                               │
-│  ☐ Product (attrs) │ Family │ Variants │ On-Hand │ Avail │ R │ Bl │ │
-│  ☐ … → Open variants                                                │
+│  ☐ Product (attrs) │ Family │ Sheets │ On-Hand │ Avail │ R │ Bl │ │
+│  ☐ … → Open sheets                                                  │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-**Parent list columns:** ☐ Select · Product (name + attr line) · Family · Variants · On-Hand · Available · Reserved · Blocked · Active shortages · Open variants →.
+**Parent list columns:** ☐ Select · Product (name + attr line) · Family · **Sheets** (Level 2 count = distinct power range + axis) · On-Hand · Available · Reserved · Blocked · Active shortages · Open sheets →.
 
 **Filter card:** same attribute set as Power-wise Level 1 (Family, Base, Material, Index, Coating, Color, Diameter, Progressive type) + text search. `shortageOnly` toggle optional.
 
@@ -174,8 +190,8 @@ Click row → Level 3. Checkbox for freeze-batch selection (Stock Check only).
 | Missing leaf | `0 / _` |
 | Cross/`allowed: false` | `×` |
 | Freeze | Freeze this range+axis sheet (snapshot on-hand). Show "Frozen" badge + timestamp. Unfreeze available. |
-| Download | Excel + PDF: Available (system) + blank actual column per cell |
-| No import | Staff fills offline; admin resolves via Adjustments |
+| Download | Excel = shared Available/Counted matrix workbook (`stock-check-{sku}-{date}.xlsx`). PDF companion uses `available / _` text cells. |
+| Roundtrip | Staff fills Counted in Excel; admin imports that file on **Adjustment Level 2** for the same sheet |
 
 **Freeze batch flow (Level 1):**
 1. Select multiple parents/variant sheets via checkboxes
@@ -191,8 +207,7 @@ Click row → Level 3. Checkbox for freeze-batch selection (Stock Check only).
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
 │  ← Sheets    {range} · Axis · ADD columns summary                   │
-│  Mode: [Single] [Row] [Column]    Selected: 12 cells                │
-│  New qty: [___]  Reason: [____________]  [ Save ]  [ Reset ]        │
+│  [ Bulk select ]  12 selected   New qty: [___]  Reason: […]  Save  │
 ├─────────────────────────────────────────────────────────────────────┤
 │  Cells: Av: x (muted) + editable on-hand input                     │
 │  Cross gap cells = ×                                                │
@@ -210,30 +225,28 @@ Click row → Level 3. Checkbox for freeze-batch selection (Stock Check only).
 |-----------|--------|
 | Read-only ref | `Av: x` shown as muted text per cell |
 | Editable | Input field per valid cell for new on-hand qty |
-| Selection — Single | Click cell → selects just that cell (input appears) |
-| Selection — Row | Click row header (SPH stub) → selects whole row across all ADD columns |
-| Selection — Column | Click column header (ADD) → selects whole column down all CYL rows |
-| Selection — Multi | Shift+click → add to current selection (non-contiguous toggle) |
-| Selection — Deselect | Clicking an already-selected cell toggles it off |
+| Selection | Same pattern as Stock Matrix: **Bulk select** toggle → click cell / SPH row stub / ADD column header to toggle; Done selecting clears multi-select. Outside bulk select, type qty in cells and Save those dirty cells. |
 | Save (single) | One adjustment record per selected cell (qty before → after, reason) |
 | Save (bulk row/col) | N adjustment records, same reason for all |
 | After save | Cell shows new Available, selection clears, toast with count |
-| Export | Excel/PDF: current Available per cell (reference) |
-| Import | Excel upload: template with SKU/range/axis + new qty + reason → bulk adjustment records |
+| Export | Excel/PDF: shared matrix shell + **Available only** per cell (reference dump; not the Check Available\|Counted roundtrip file) |
+| Import | **Level 2 only:** upload filled Stock Check Available/Counted workbook for that sheet → skip unchanged → apply diffs as `physical_mismatch` → show report |
 
 **History section (below matrix):** adjustment history table (ID, When, Leaf, Before, Δ, After, Reason) — reused from existing page.
 
 ---
 
-## 5. APIs (reuse — no new routes in v1)
+## 5. APIs
 
-Reuse existing adjustment/check-session APIs + power-wise matrix APIs. No new backend routes in this slice.
+Reuse adjustment/check-session + power-wise matrix APIs, plus the shared Check↔Adj Excel routes.
 
-| Method | Path (reused) | Purpose |
-|--------|---------------|---------|
+| Method | Path | Purpose |
+|--------|------|---------|
 | GET | `/api/admin/stock/power-wise/products` | Parent stock cards (Level 1) |
 | GET | `/api/admin/stock/power-wise/products/:productId/variants` | Level 2 sheet list |
 | GET | `/api/admin/stock/power-wise/products/:productId/variants/:variantId/matrix` | Level 3 matrix data |
+| GET | `/api/admin/stock/check-export/:productId/:variantId?format=xlsx\|pdf` | Shared Available/Counted workbook (or PDF companion) |
+| POST | `/api/admin/stock/adjustments/import` | Sheet-scoped import (`file` + `productId` + `variantId`) → `{ applied, skipped, errors, report }` |
 | POST | `/api/admin/stock/adjustments` | Create single adjustment (existing) |
 | POST | `/api/admin/stock/adjustments` (bulk) | Create bulk adjustments (existing) |
 | GET | `/api/admin/stock/adjustments` | Adjustment history (existing) |
@@ -246,14 +259,11 @@ Reuse existing adjustment/check-session APIs + power-wise matrix APIs. No new ba
 
 Auth: admin (same as other `/api/admin/stock/*`).
 
-**Existing adjustment client helpers (reuse):**
+**Client helpers:**
+- `downloadStockCheckCountExport`, `importStockCheckCountWorkbookRequest`
 - `fetchCatalogStockPowers`, `fetchCatalogStockAdjustments`
 - `createCatalogStockAdjustmentRequest`, `createBulkCatalogStockAdjustmentsRequest`
-
-**Existing check-session client helpers (reuse):**
-- `fetchCatalogStockCheckSessions`, `fetchCatalogStockCheckSession`
-- `startCatalogStockCheckRequest`, `saveCatalogStockCheckCountsRequest`
-- `verifyCatalogStockCheckRequest`, `cancelCatalogStockCheckRequest`
+- Check-session helpers: `fetchCatalogStockCheckSessions`, `startCatalogStockCheckRequest`, `cancelCatalogStockCheckRequest`, …
 
 ---
 
@@ -263,12 +273,12 @@ Auth: admin (same as other `/api/admin/stock/*`).
 |-------|-------------|-----------|
 | **P0** | Handoff doc + Level 1 filter card + parent list for both modules | Pages render with filter + parent rows |
 | **P1** | Level 2 variant sheet list for both (reuse power-wise API) | Can open one sheet |
-| **P2** | Stock Check Level 3: Available/blank matrix + Excel/PDF download | Download matches on-screen |
+| **P2** | Stock Check Level 3: Available/blank matrix + shared Available/Counted Excel/PDF | Download is roundtrip workbook |
 | **P3** | Stock Check freeze batch flow (select + freeze + status badges + unfreeze) | Freeze/unfreeze works |
 | **P4** | Stock Adjustment Level 3: single-cell edit + save (audited record) | Single adjustment record created |
 | **P5** | Stock Adjustment: bulk row/column select + multi non-contiguous + bulk save | Multi-record save works |
-| **P6** | Stock Adjustment: Excel export (Available per cell) | Export matches on-screen |
-| **P7** | Stock Adjustment: Excel import (template + validation + bulk records) | Import creates records |
+| **P6** | Stock Adjustment: Excel export (shared shell + Available only) | Export matches on-screen Available |
+| **P7** | Stock Adjustment L2: import shared Check workbook + diff report | Import applies only changed cells |
 | **P8** | Polish: empty states, loading skeletons, error handling, history table | Slice complete |
 
 **Do not** rewrite CLIENT-PLAN / DEVELOPER-GUIDE in the implementer PR.
@@ -291,6 +301,9 @@ Auth: admin (same as other `/api/admin/stock/*`).
 | Power-wise client lib (reuse) | `app/lib/admin-power-wise-stock.ts` |
 | Stock overview client (reuse) | `app/lib/admin-stock.ts` |
 | Matrix layout | `app/lib/catalog/catalog-matrix.ts` |
+| Shared Check↔Adj workbook | `app/lib/catalog/stock-matrix-workbook.ts` |
+| Check count export | `app/lib/catalog/stock-check-count-export.ts` + `app/api/admin/stock/check-export/...` |
+| Check count import | `app/lib/catalog/stock-check-count-import.ts` + `app/api/admin/stock/adjustments/import` |
 | Adjustment API | `app/api/admin/stock/adjustments/route.ts` |
 | Check session APIs | `app/api/admin/stock/check-sessions/*` |
 
@@ -310,22 +323,26 @@ Skills: `drishx-repo`, `drishx-nextjs`, `drishx-client-api`, `drishx-api-auth-au
 - [ ] Level 3: missing leaf → `0 / _`
 - [ ] Level 3: cross cells → `×`
 - [ ] Level 3: freeze/unfreeze this sheet with status badge + timestamp
-- [ ] Level 3: Excel + PDF download matches on-screen
+- [x] Level 3: Excel = shared Available/Counted workbook; PDF companion `available / _`
 - [ ] Admin only; no web/mobile changes
 
 ### Stock Adjustment
-- [ ] Level 1: filter card + parent list (no freeze)
-- [ ] Level 2: one row per range+axis sheet
+- [ ] Level 1: filter card + parent list (no freeze; **no** parent bulk SKU import)
+- [x] Level 2: one row per range+axis sheet + **Import** (shared Check workbook) + diff report
 - [ ] Level 3: Available (muted) + editable on-hand input per cell
-- [ ] Level 3: single-cell select + edit + save (audited record created)
-- [ ] Level 3: bulk row select (click row header) → bulk save (N records)
-- [ ] Level 3: bulk column select (click column header) → bulk save (N records)
-- [ ] Level 3: Shift+click multi non-contiguous selection + toggle
-- [ ] Level 3: one reason input per save action (not per cell)
-- [ ] Level 3: Excel export (Available per cell)
-- [ ] Level 3: Excel import (template + validation + bulk records)
+- [x] Level 3: edit cell qty + Save dirty cells (audited)
+- [x] Level 3: Bulk select (Stock Matrix pattern) — cell / row / column toggle
+- [x] Level 3: bulk New qty + one reason per save
+- [x] Level 3: one reason input per save action (not per cell)
+- [x] Level 3: Excel export (shared shell + Available only per cell)
+- [x] Level 2: Excel import rejects product/SKU/group mismatch; skips equal Available; applies diffs as `physical_mismatch`
 - [ ] Level 3: history table below matrix (ID, When, Leaf, Before, Δ, After, Reason)
 - [ ] Admin only; no web/mobile changes
+
+### Shared workbook
+- [x] Build → parse roundtrip preserves Available; Counted blank on export
+- [x] Import plan: skip-when-equal / apply-when-diff
+- [x] Meta mismatch rejection
 
 ### Both
 - [ ] No CLIENT-PLAN / DEVELOPER-GUIDE rewrite by implementer
@@ -340,4 +357,4 @@ Skills: `drishx-repo`, `drishx-nextjs`, `drishx-client-api`, `drishx-api-auth-au
 
 ## 9. One-line brief
 
-> Replace Stock Adjustments + Stock Checks with shared filter-card/parent-list → variant-sheets → matrix skeleton. Stock Check: Available/blank matrix (`x / _`) + freeze batch + Excel/PDF (no import). Stock Adjustment: Available + editable on-hand + single/bulk row-column select + Shift+click multi + one reason per save + Excel import/export + history table; audited per leaf; finance deferred; admin only. Implement from **this** file — do not rewrite CLIENT-PLAN / DEVELOPER-GUIDE.
+> Replace Stock Adjustments + Stock Checks with shared filter-card/parent-list → variant-sheets → matrix skeleton. Stock Check: Available/blank matrix (`x / _`) + freeze batch + shared Available/Counted Excel export. Stock Adjustment: Available + editable on-hand + single/bulk row-column select + Shift+click multi + one reason per save + **L2 sheet-scoped import of that same Excel** (diff report, `physical_mismatch`) + history table; audited per leaf; finance deferred; admin only. Implement from **this** file — do not rewrite CLIENT-PLAN / DEVELOPER-GUIDE.

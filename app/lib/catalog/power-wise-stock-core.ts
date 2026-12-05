@@ -111,6 +111,23 @@ export function powerWiseMatrixGroupKey(input: {
   return `${shape}|${input.sphMin}|${input.sphMax}|${input.cylMin}|${input.cylMax}|axis:${axis ?? "none"}`;
 }
 
+/** Distinct Level 2 sheets (power range + axis) for a product’s variants. */
+export function countPowerWiseMatrixSheets(
+  variants: Array<{
+    sphMin: number;
+    sphMax: number;
+    cylMin: number;
+    cylMax: number;
+    axis: number | null;
+  }>
+): number {
+  const keys = new Set<string>();
+  for (const variant of variants) {
+    keys.add(powerWiseMatrixGroupKey(variant));
+  }
+  return keys.size;
+}
+
 export function powerWiseSheetAxis(input: {
   sphMin: number;
   sphMax: number;

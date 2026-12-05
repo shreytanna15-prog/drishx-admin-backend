@@ -1,4 +1,4 @@
-import { adminFetch } from "@/app/lib/admin-api";
+import { adminFetch, AdminApiError } from "@/app/lib/admin-api";
 import type { Paginated } from "@/app/lib/types/api-client";
 import {
   CATALOG_STOCK_ADJUSTMENT_REASON_LABELS,
@@ -274,6 +274,50 @@ export function createBulkCatalogStockAdjustmentsRequest(body: {
     `/api/admin/stock/adjustments`,
     { method: "POST", body: JSON.stringify(body) }
   );
+}
+
+export type StockCheckCountImportResult = {
+  applied: number;
+  skipped: number;
+  errors: Array<{ label: string; error: string }>;
+  report: Array<{
+    label: string;
+    before: number;
+    after: number;
+    delta: number;
+  }>;
+  message?: string;
+};
+
+/** Sheet-scoped import of Stock Check Available/Counted Excel. */
+export async function importStockCheckCountWorkbookRequest(input: {
+  file: File;
+  productId: string;
+  variantId: string;
+}): Promise<StockCheckCountImportResult> {
+  const { getAccessToken } = await import("@/app/lib/client-auth");
+  const { adminAuthFetch } = await import("@/app/lib/admin-auth-fetch");
+  const token = getAccessToken();
+  if (!token) {
+    throw new AdminApiError("Not signed in.", 401);
+  }
+  const form = new FormData();
+  form.append("file", input.file);
+  form.append("productId", input.productId);
+  form.append("variantId", input.variantId);
+  const res = await adminAuthFetch("/api/admin/stock/adjustments/import", {
+    method: "POST",
+    body: form,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new AdminApiError(
+      typeof data?.error === "string" ? data.error : "Import failed.",
+      res.status,
+      data && typeof data === "object" ? (data as Record<string, unknown>) : {}
+    );
+  }
+  return data as StockCheckCountImportResult;
 }
 
 export type CatalogStockCheckLine = {

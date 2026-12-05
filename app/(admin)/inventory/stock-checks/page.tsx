@@ -410,7 +410,7 @@ export default function StockChecksPage() {
                 </TableHead>
                 <TableHead>Product</TableHead>
                 <TableHead>Family</TableHead>
-                <TableHead className="text-right">Variants</TableHead>
+                <TableHead className="text-right">Sheets</TableHead>
                 <TableHead className="text-right">On-Hand</TableHead>
                 <TableHead className="text-right">Available</TableHead>
                 <TableHead className="text-right">Reserved</TableHead>
@@ -464,7 +464,7 @@ export default function StockChecksPage() {
                       </Badge>
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {card.variantCount}
+                      {card.sheetCount}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
                       {card.totalOnHand}
@@ -488,7 +488,7 @@ export default function StockChecksPage() {
                     <TableCell className="text-right">
                       <Button asChild size="sm" variant="outline">
                         <Link href={`/inventory/stock-checks/${card.productId}`}>
-                          Open variants
+                          Open sheets
                           <ArrowRight className="size-3.5" />
                         </Link>
                       </Button>

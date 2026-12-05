@@ -30,6 +30,8 @@ export type PowerWiseProductCard = {
   diameterId: string | null;
   progressiveTypeId: string | null;
   variantCount: number;
+  /** Distinct Level 2 sheets (power range + axis). */
+  sheetCount: number;
   leafCount: number;
   totalOnHand: number;
   totalReserved: number;
@@ -173,6 +175,18 @@ export async function downloadPowerWiseVariantExport(
   await downloadAuthenticatedFile(
     `/api/admin/stock/power-wise/products/${productId}/variants/${variantId}/export?format=${format}`,
     `power-wise-matrix.${format === "xlsx" ? "xlsx" : "pdf"}`
+  );
+}
+
+/** Stock Check L3 — shared Available/Counted workbook (or PDF companion). */
+export async function downloadStockCheckCountExport(
+  productId: string,
+  variantId: string,
+  format: "xlsx" | "pdf"
+) {
+  await downloadAuthenticatedFile(
+    `/api/admin/stock/check-export/${productId}/${variantId}?format=${format}`,
+    `stock-check-matrix.${format === "xlsx" ? "xlsx" : "pdf"}`
   );
 }
 

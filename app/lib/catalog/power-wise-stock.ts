@@ -28,6 +28,7 @@ import {
   buildPowerWiseProductName,
   fillMissingPowerWiseCells,
   filterPowerWiseVariants,
+  countPowerWiseMatrixSheets,
   groupPowerWiseVariantsByMatrixSheet,
   isPowerWiseShortage,
   powerWiseMatrixGroupKey,
@@ -38,7 +39,10 @@ import {
   type PowerWiseMatrixGroupRow,
   type PowerWiseUngroupedVariant,
 } from "@/app/lib/catalog/power-wise-stock-core";
-import { exportSheetsToXlsxBuffer } from "@/app/lib/reports/export-workbook";
+import {
+  buildAvailableOnlyWorkbook,
+  buildPowerWiseFourStateWorkbook,
+} from "@/app/lib/catalog/stock-matrix-workbook";
 import {
   A4_HEIGHT,
   A4_WIDTH,
@@ -73,6 +77,8 @@ export type PowerWiseProductCard = {
   diameterId: string | null;
   progressiveTypeId: string | null;
   variantCount: number;
+  /** Distinct Level 2 sheets (power range + axis). */
+  sheetCount: number;
   leafCount: number;
   totalOnHand: number;
   totalReserved: number;
@@ -176,7 +182,16 @@ export async function listPowerWiseProducts(
         color: { select: { name: true } },
         diameter: { select: { name: true } },
         progressiveType: { select: { name: true } },
-        _count: { select: { variants: { where: { isActive: true } } } },
+        variants: {
+          where: { isActive: true },
+          select: {
+            sphMin: true,
+            sphMax: true,
+            cylMin: true,
+            cylMax: true,
+            axis: true,
+          },
+        },
       },
     }),
     client.lensProductPower.findMany({
@@ -235,7 +250,16 @@ export async function listPowerWiseProducts(
       colorId: p.colorId,
       diameterId: p.diameterId,
       progressiveTypeId: p.progressiveTypeId,
-      variantCount: p._count.variants,
+      variantCount: p.variants.length,
+      sheetCount: countPowerWiseMatrixSheets(
+        p.variants.map((v) => ({
+          sphMin: Number(v.sphMin),
+          sphMax: Number(v.sphMax),
+          cylMin: Number(v.cylMin),
+          cylMax: Number(v.cylMax),
+          axis: v.axis,
+        }))
+      ),
       leafCount: 0,
       totalOnHand: 0,
       totalReserved: 0,
@@ -558,77 +582,49 @@ export async function getPowerWiseVariantMatrix(
   };
 }
 
-function matrixExportRows(data: PowerWiseVariantMatrix): Array<Array<string | number | null>> {
-  const rows: Array<Array<string | number | null>> = [];
-  for (const sheet of data.matrix.sheets) {
-    rows.push([`Sheet: ${sheet.title}`]);
-    rows.push([
-      ...sheet.stubColumns.map((s) => s.label),
-      ...sheet.dataColumns.map((c) => c.label),
-    ]);
-    for (const row of sheet.rows) {
-      const line: Array<string | number | null> = sheet.stubColumns.map(
-        (stub) => row.stub[stub.key] ?? "—"
-      );
-      for (const col of sheet.dataColumns) {
-        const cell = row.cells[col.key];
-        if (!cell || !cell.allowed) {
-          line.push("×");
-          continue;
-        }
-        if (!cell.present || !cell.variantId) {
-          line.push("");
-          continue;
-        }
-        const key = encodeStockLeafKey(
-          cell.variantId,
-          cell.cellKey.sph,
-          cell.cellKey.cyl
-        );
-        const leaf = data.leaves[key] ?? zeroPowerWiseCell();
-        line.push(
-          `OH ${leaf.onHand} / R ${leaf.reserved} / Av ${leaf.available} / Bl ${leaf.blocked}`
-        );
-      }
-      rows.push(line);
-    }
-    rows.push([]);
-  }
-  return rows;
-}
-
 export async function exportPowerWiseVariantMatrix(
   productId: string,
   variantId: string,
   format: "xlsx" | "pdf"
 ): Promise<{ buffer: Buffer; fileName: string; contentType: string }> {
   const data = await getPowerWiseVariantMatrix(productId, variantId);
+  let product;
+  try {
+    product = await getLensProduct(productId);
+  } catch (err) {
+    if (err instanceof LensProductServiceError) {
+      throw new PowerWiseStockError(err.message, err.status, err.code);
+    }
+    throw err;
+  }
+  const productName = buildPowerWiseProductName([
+    product.family.name,
+    product.base.name,
+    product.material?.name,
+    product.index?.value != null
+      ? Number(product.index.value).toFixed(2)
+      : null,
+    product.coating?.name,
+    product.color?.name,
+  ]);
+
   const stamp = new Date().toISOString().slice(0, 10);
   const base = `power-wise-${data.skuCode.replace(/[^\w.-]+/g, "_")}-${stamp}`;
 
   if (format === "xlsx") {
-    const buffer = await exportSheetsToXlsxBuffer([
-      {
-        name: data.skuCode.slice(0, 31) || "Matrix",
-        headers: [
-          "SKU",
-          data.skuCode,
-          "Range",
-          data.rangeLabel,
-          "Axis",
-          data.axis != null ? String(data.axis) : "",
-          "Eye",
-          data.eyes.join(", "),
-          "ADD",
-          data.additions.map((n) => n.toFixed(2)).join(", "),
-        ],
-        rows: [
-          ["On-hand / Reserved / Available / Blocked per cell"],
-          [],
-          ...matrixExportRows(data),
-        ],
+    const buffer = await buildPowerWiseFourStateWorkbook({
+      productName,
+      skuCode: data.skuCode,
+      sheetMeta: {
+        productId: data.productId,
+        variantId: data.variantId,
+        groupKey: data.groupKey,
+        rangeLabel: data.rangeLabel,
+        axis: data.axis,
       },
-    ]);
+      matrix: data.matrix,
+      leaves: data.leaves,
+    });
     return {
       buffer,
       fileName: `${base}.xlsx`,
@@ -654,8 +650,8 @@ export async function exportPowerWiseVariantMatrix(
     y += opts?.size ? opts.size + 4 : 12;
   };
 
-  writeLine("Power-wise Inventory — stock matrix", { bold: true, size: 12 });
-  writeLine(`${data.skuCode} · ${data.name}`);
+  writeLine(productName, { bold: true, size: 14 });
+  writeLine(data.skuCode, { bold: true, size: 11 });
   writeLine(
     `Range ${data.rangeLabel}${data.axis != null ? ` · Axis ${data.axis}` : ""}${
       data.eyes.length > 0 ? ` · Eye ${data.eyes.join(", ")}` : ""
@@ -665,7 +661,7 @@ export async function exportPowerWiseVariantMatrix(
         : ""
     }`
   );
-  writeLine("Cells: On-hand / Reserved / Available / Blocked");
+  writeLine("Cells: OH / R / Av / Bl (same layout as Excel sub-columns)");
   y += 6;
 
   for (const sheet of data.matrix.sheets) {
@@ -681,7 +677,10 @@ export async function exportPowerWiseVariantMatrix(
           parts.push(`${col.label}=×`);
           continue;
         }
-        if (!cell.present || !cell.variantId) continue;
+        if (!cell.present || !cell.variantId) {
+          parts.push(`${col.label}=0/0/0/0`);
+          continue;
+        }
         const key = encodeStockLeafKey(
           cell.variantId,
           cell.cellKey.sph,
@@ -703,38 +702,55 @@ export async function exportPowerWiseVariantMatrix(
     contentType: "application/pdf",
   };
 }
+
 export async function exportStockAdjustmentVariantMatrix(
   productId: string,
   variantId: string,
   format: "xlsx" | "pdf"
 ): Promise<{ buffer: Buffer; fileName: string; contentType: string }> {
   const data = await getPowerWiseVariantMatrix(productId, variantId);
+  let product;
+  try {
+    product = await getLensProduct(productId);
+  } catch (err) {
+    if (err instanceof LensProductServiceError) {
+      throw new PowerWiseStockError(err.message, err.status, err.code);
+    }
+    throw err;
+  }
+  const productName = buildPowerWiseProductName([
+    product.family.name,
+    product.base.name,
+    product.material?.name,
+    product.index?.value != null
+      ? Number(product.index.value).toFixed(2)
+      : null,
+    product.coating?.name,
+    product.color?.name,
+  ]);
+
   const stamp = new Date().toISOString().slice(0, 10);
   const base = `stock-adjustment-${data.skuCode.replace(/[^\w.-]+/g, "_")}-${stamp}`;
 
+  const leaves: Record<string, { available: number }> = {};
+  for (const [key, leaf] of Object.entries(data.leaves)) {
+    leaves[key] = { available: leaf.available };
+  }
+
   if (format === "xlsx") {
-    const buffer = await exportSheetsToXlsxBuffer([
-      {
-        name: data.skuCode.slice(0, 31) || "Matrix",
-        headers: [
-          "SKU",
-          data.skuCode,
-          "Range",
-          data.rangeLabel,
-          "Axis",
-          data.axis != null ? String(data.axis) : "",
-          "Eye",
-          data.eyes.join(", "),
-          "ADD",
-          data.additions.map((n) => n.toFixed(2)).join(", "),
-        ],
-        rows: [
-          ["Available (live) per cell"],
-          [],
-          ...adjustmentExportRows(data),
-        ],
+    const buffer = await buildAvailableOnlyWorkbook({
+      productName,
+      skuCode: data.skuCode,
+      sheetMeta: {
+        productId: data.productId,
+        variantId: data.variantId,
+        groupKey: data.groupKey,
+        rangeLabel: data.rangeLabel,
+        axis: data.axis,
       },
-    ]);
+      matrix: data.matrix,
+      leaves,
+    });
     return {
       buffer,
       fileName: `${base}.xlsx`,
@@ -760,14 +776,14 @@ export async function exportStockAdjustmentVariantMatrix(
     y += opts?.size ? opts.size + 4 : 12;
   };
 
-  writeLine("Stock Adjustment - matrix", { bold: true, size: 12 });
-  writeLine(`${data.skuCode} . ${data.name}`);
+  writeLine(productName, { bold: true, size: 14 });
+  writeLine(data.skuCode, { bold: true, size: 11 });
   writeLine(
-    `Range ${data.rangeLabel}${data.axis != null ? ` . Axis ${data.axis}` : ""}${
-      data.eyes.length > 0 ? ` . Eye ${data.eyes.join(", ")}` : ""
+    `Range ${data.rangeLabel}${data.axis != null ? ` · Axis ${data.axis}` : ""}${
+      data.eyes.length > 0 ? ` · Eye ${data.eyes.join(", ")}` : ""
     }${
       data.additions.length > 0
-        ? ` . ADD ${data.additions.map((n) => n.toFixed(2)).join(", ")}`
+        ? ` · ADD ${data.additions.map((n) => n.toFixed(2)).join(", ")}`
         : ""
     }`
   );
@@ -778,23 +794,26 @@ export async function exportStockAdjustmentVariantMatrix(
     writeLine(sheet.title, { bold: true, size: 10 });
     for (const row of sheet.rows) {
       const stub = sheet.stubColumns
-        .map((s) => `${s.label} ${row.stub[s.key] ?? "-"}`)
+        .map((s) => `${s.label} ${row.stub[s.key] ?? "—"}`)
         .join(" ");
       const parts: string[] = [];
       for (const col of sheet.dataColumns) {
         const cell = row.cells[col.key];
         if (!cell || !cell.allowed) {
-          parts.push(`${col.label}=x`);
+          parts.push(`${col.label}=×`);
           continue;
         }
-        if (!cell.present || !cell.variantId) continue;
+        if (!cell.present || !cell.variantId) {
+          parts.push(`${col.label}=0`);
+          continue;
+        }
         const key = encodeStockLeafKey(
           cell.variantId,
           cell.cellKey.sph,
           cell.cellKey.cyl
         );
-        const leaf = data.leaves[key] ?? zeroPowerWiseCell();
-        parts.push(`${col.label}=${leaf.available}`);
+        const available = data.leaves[key]?.available ?? 0;
+        parts.push(`${col.label}=${available}`);
       }
       if (parts.length > 0) writeLine(`${stub}  ${parts.join("  ")}`);
     }
@@ -806,41 +825,4 @@ export async function exportStockAdjustmentVariantMatrix(
     fileName: `${base}.pdf`,
     contentType: "application/pdf",
   };
-}
-
-function adjustmentExportRows(data: PowerWiseVariantMatrix): Array<Array<string | number | null>> {
-  const rows: Array<Array<string | number | null>> = [];
-  for (const sheet of data.matrix.sheets) {
-    rows.push([`Sheet: ${sheet.title}`]);
-    rows.push([
-      ...sheet.stubColumns.map((s) => s.label),
-      ...sheet.dataColumns.map((c) => c.label),
-    ]);
-    for (const row of sheet.rows) {
-      const line: Array<string | number | null> = sheet.stubColumns.map(
-        (stub) => row.stub[stub.key] ?? "-"
-      );
-      for (const col of sheet.dataColumns) {
-        const cell = row.cells[col.key];
-        if (!cell || !cell.allowed) {
-          line.push("x");
-          continue;
-        }
-        if (!cell.present || !cell.variantId) {
-          line.push("");
-          continue;
-        }
-        const key = encodeStockLeafKey(
-          cell.variantId,
-          cell.cellKey.sph,
-          cell.cellKey.cyl
-        );
-        const leaf = data.leaves[key] ?? zeroPowerWiseCell();
-        line.push(leaf.available);
-      }
-      rows.push(line);
-    }
-    rows.push([]);
-  }
-  return rows;
 }

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, ArrowRight, RefreshCw, Search, Upload } from "lucide-react";
+import { AlertTriangle, ArrowRight, RefreshCw, Search } from "lucide-react";
 import { AdminPage } from "@/components/admin-shell";
 import { AdminSelect } from "@/components/admin-select";
 import { CardGridSkeleton } from "@/components/admin-skeletons";
@@ -18,7 +18,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { AdminApiError } from "@/app/lib/admin-api";
-import { fetchCatalogStockPowers, type CatalogStockPower } from "@/app/lib/admin-stock";
 import { fetchLensAttributes, type LensAttribute } from "@/app/lib/admin-lens-catalog";
 import {
   fetchPowerWiseProducts,
@@ -76,18 +75,6 @@ export default function StockAdjustmentsPage() {
   const [diameterId, setDiameterId] = useState("");
   const [progressiveTypeId, setProgressiveTypeId] = useState("");
   const [shortageOnly, setShortageOnly] = useState(false);
-  const [importPreview, setImportPreview] = useState<
-    Array<{
-      rowNum: number;
-      sku: string;
-      newQty: number;
-      reasonCode: string;
-      reasonText?: string;
-      error?: string;
-    }>
-  >([]);
-  const [importError, setImportError] = useState<string | null>(null);
-  const [importSuccess, setImportSuccess] = useState<string | null>(null);
 
   const loadAttrs = useCallback(async () => {
     const types = [
@@ -167,100 +154,6 @@ export default function StockAdjustmentsPage() {
     void load();
   }, [load]);
 
-  const handleFileSelect = useCallback(async (file: File) => {
-    setImportError(null);
-    setImportSuccess(null);
-    try {
-      const arrayBuffer = await file.arrayBuffer();
-      const { default: ExcelJS } = await import("exceljs");
-      const workbook = new ExcelJS.Workbook();
-      await workbook.xlsx.load(arrayBuffer);
-      const worksheet = workbook.worksheets[0];
-      if (!worksheet) {
-        setImportError("Empty workbook.");
-        return;
-      }
-
-      const powersRes = await fetchCatalogStockPowers({ limit: 5000 });
-      const skuToPower = new Map<string, string>();
-      for (const p of powersRes.items) {
-        if (p.skuCode) skuToPower.set(p.skuCode.toLowerCase(), p.id);
-      }
-
-      const preview: Array<{
-        rowNum: number;
-        sku: string;
-        newQty: number;
-        reasonCode: string;
-        reasonText?: string;
-        error?: string;
-      }> = [];
-
-      let rowNum = 1;
-      worksheet.eachRow((row, index) => {
-        if (index === 1) return; // skip header
-        const sku = row.getCell(1).text?.trim();
-        const newQty = Number(row.getCell(2).text?.trim());
-        const reasonCode = row.getCell(3).text?.trim();
-        const reasonText = row.getCell(4).text?.trim() || undefined;
-
-        let error: string | undefined;
-        if (!sku) error = "Missing SKU";
-        else if (!Number.isFinite(newQty) || newQty < 0) error = "Invalid qty";
-        else if (!reasonCode) error = "Missing reason code";
-
-        preview.push({ rowNum: index, sku: sku ?? "", newQty, reasonCode: reasonCode ?? "", reasonText, error });
-      });
-
-      setImportPreview(preview);
-    } catch (err) {
-      setImportError(err instanceof Error ? err.message : "Failed to parse file.");
-    }
-  }, []);
-
-  const handleImportApply = useCallback(async () => {
-    const valid = importPreview.filter((r) => !r.error);
-    if (valid.length === 0) return;
-
-    const powersRes = await fetchCatalogStockPowers({ limit: 5000 });
-    const skuToPower = new Map<string, string>();
-    for (const p of powersRes.items) {
-      if (p.skuCode) skuToPower.set(p.skuCode.toLowerCase(), p.id);
-    }
-
-    const items = valid
-      .map((r) => {
-        const powerId = skuToPower.get(r.sku.toLowerCase());
-        if (!powerId) return null;
-        return {
-          powerId,
-          countedQty: r.newQty,
-          reasonCode: r.reasonCode,
-          reasonText: r.reasonText,
-        };
-      })
-      .filter((x): x is NonNullable<typeof x> => x !== null);
-
-    if (items.length === 0) return;
-
-    try {
-      const res = await fetch("/api/admin/stock/adjustments/import", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ items }),
-      });
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.error || "Failed to apply.");
-      }
-      setImportSuccess(`${items.length} adjustment(s) applied.`);
-      setImportPreview([]);
-      void load();
-    } catch (err) {
-      setImportError(err instanceof Error ? err.message : "Failed to apply.");
-    }
-  }, [importPreview, load]);
-
   const familySupportsProgressive = useMemo(() => {
     if (!familyId) return true;
     const family = attrs.family.find((f) => f.id === familyId);
@@ -270,9 +163,8 @@ export default function StockAdjustmentsPage() {
   return (
     <AdminPage
       title="Stock Adjustments"
-      subtitle="Modify on-hand quantities with reason. Find a product → pick a variant → edit matrix."
+      subtitle="Modify on-hand quantities with reason. Find a product → pick a sheet → edit matrix or import a Stock Check Excel."
     >
-      {/* Filter card */}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="relative min-w-55 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-(--brand-text-muted)" />
@@ -370,7 +262,7 @@ export default function StockAdjustmentsPage() {
               <TableRow>
                 <TableHead>Product</TableHead>
                 <TableHead>Family</TableHead>
-                <TableHead className="text-right">Variants</TableHead>
+                <TableHead className="text-right">Sheets</TableHead>
                 <TableHead className="text-right">On-Hand</TableHead>
                 <TableHead className="text-right">Available</TableHead>
                 <TableHead className="text-right">Reserved</TableHead>
@@ -403,80 +295,7 @@ export default function StockAdjustmentsPage() {
                       </Link>
                       <div className="text-xs text-(--brand-text-muted)">
                         {[card.familyName, attrsLine].filter(Boolean).join(" · ")}
-</div>
-
-      {/* Import section */}
-      <div className="mb-4 rounded-lg border border-(--brand-card-border) bg-(--brand-card) px-4 py-3">
-        <div className="mb-2 flex items-center justify-between">
-          <span className="text-xs font-semibold text-(--brand-text-muted)">Bulk Import Adjustments</span>
-          <span className="text-xs text-(--brand-text-muted)">Template: SKU, New Qty, Reason Code, Reason Text (optional)</span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            type="file"
-            accept=".xlsx,.xls"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) handleFileSelect(file);
-            }}
-            className="h-8"
-          />
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-8"
-            disabled={importPreview.length === 0}
-            onClick={() => void handleImportApply()}
-          >
-            <Upload className="size-3.5" />
-            Apply ({importPreview.filter((r) => !r.error).length})
-          </Button>
-          {importPreview.length > 0 ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-8"
-              onClick={() => setImportPreview([])}
-            >
-              Clear
-            </Button>
-          ) : null}
-        </div>
-        {importPreview.length > 0 && (
-          <div className="mt-2 overflow-x-auto rounded border border-(--brand-card-border) bg-(--brand-card) max-h-40">
-            <table className="min-w-full text-xs">
-              <thead>
-                <tr className="bg-(--brand-input-bg)/40">
-                  <th className="border border-(--brand-card-border) px-2 py-1 text-left">Row</th>
-                  <th className="border border-(--brand-card-border) px-2 py-1 text-left">SKU</th>
-                  <th className="border border-(--brand-card-border) px-2 py-1 text-right">New Qty</th>
-                  <th className="border border-(--brand-card-border) px-2 py-1 text-left">Reason</th>
-                  <th className="border border-(--brand-card-border) px-2 py-1 text-left">Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {importPreview.map((r) => (
-                  <tr key={r.rowNum} className={r.error ? "bg-red-50" : ""}>
-                    <td className="border border-(--brand-card-border) px-2 py-1">{r.rowNum}</td>
-                    <td className="border border-(--brand-card-border) px-2 py-1">{r.sku}</td>
-                    <td className="border border-(--brand-card-border) px-2 py-1 text-right">{r.newQty}</td>
-                    <td className="border border-(--brand-card-border) px-2 py-1">{r.reasonCode}{r.reasonText ? ` (${r.reasonText})` : ""}</td>
-                    <td className="border border-(--brand-card-border) px-2 py-1">
-                      {r.error ? (
-                        <span className="text-red-600 text-xs">{r.error}</span>
-                      ) : (
-                        <span className="text-emerald-700 text-xs">Ready</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        {importError && <p className="mt-2 text-sm text-red-600">{importError}</p>}
-        {importSuccess && <p className="mt-2 text-sm text-emerald-700">{importSuccess}</p>}
-      </div>
+                      </div>
                     </TableCell>
                     <TableCell>
                       <Badge variant="outline" className="text-[11px]">
@@ -484,7 +303,7 @@ export default function StockAdjustmentsPage() {
                       </Badge>
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {card.variantCount}
+                      {card.sheetCount}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
                       {card.totalOnHand}
@@ -508,7 +327,7 @@ export default function StockAdjustmentsPage() {
                     <TableCell className="text-right">
                       <Button asChild size="sm" variant="outline">
                         <Link href={`/inventory/stock-adjustments/${card.productId}`}>
-                          Open variants
+                          Open sheets
                           <ArrowRight className="size-3.5" />
                         </Link>
                       </Button>
