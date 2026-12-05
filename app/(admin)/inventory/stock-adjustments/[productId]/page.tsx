@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowLeft, ArrowRight, RefreshCw, Search } from "lucide-react";
+import { ArrowLeft, ArrowRight, RefreshCw, Search, Upload } from "lucide-react";
 import { AdminPage } from "@/components/admin-shell";
 import { TableSkeleton } from "@/components/admin-skeletons";
 import { Badge } from "@/components/ui/badge";
@@ -18,6 +18,10 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { AdminApiError } from "@/app/lib/admin-api";
+import {
+  importStockCheckCountWorkbookRequest,
+  type StockCheckCountImportResult,
+} from "@/app/lib/admin-stock";
 import {
   fetchPowerWiseVariants,
   type PowerWiseVariantRow,
@@ -47,6 +51,12 @@ export default function StockAdjustmentsVariantsPage() {
   const [q, setQ] = useState("");
   const [axisFilter, setAxisFilter] = useState("");
   const [includeInactive, setIncludeInactive] = useState(false);
+
+  const [importingId, setImportingId] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importResult, setImportResult] =
+    useState<StockCheckCountImportResult | null>(null);
+  const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   const load = useCallback(async () => {
     if (!productId) return;
@@ -79,10 +89,34 @@ export default function StockAdjustmentsVariantsPage() {
     void load();
   }, [load]);
 
+  async function onImportFile(row: PowerWiseVariantRow, file: File) {
+    if (!productId) return;
+    setImportingId(row.id);
+    setImportError(null);
+    setImportResult(null);
+    try {
+      const result = await importStockCheckCountWorkbookRequest({
+        file,
+        productId,
+        variantId: row.id,
+      });
+      setImportResult(result);
+      void load();
+    } catch (err) {
+      setImportError(
+        err instanceof AdminApiError ? err.message : "Import failed."
+      );
+    } finally {
+      setImportingId(null);
+      const input = fileInputRefs.current[row.id];
+      if (input) input.value = "";
+    }
+  }
+
   return (
     <AdminPage
       title={productName || "Adjustment matrix"}
-      subtitle="One row per power range + axis. Open a sheet to edit on-hand quantities."
+      subtitle="One row per power range + axis. Open a sheet to edit, or import a filled Stock Check Excel on a row."
     >
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Button asChild variant="outline" size="sm" className="h-9">
@@ -124,6 +158,56 @@ export default function StockAdjustmentsVariantsPage() {
           Refresh
         </Button>
       </div>
+
+      {importError ? (
+        <p className="mb-3 text-sm text-red-600">{importError}</p>
+      ) : null}
+
+      {importResult ? (
+        <div className="mb-4 rounded-xl border border-(--brand-card-border) bg-(--brand-card) px-4 py-3">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm font-semibold text-(--brand-text)">
+              Import report
+            </p>
+            <p className="text-xs text-(--brand-text-muted)">
+              {importResult.applied} applied · {importResult.skipped} skipped ·{" "}
+              {importResult.errors.length} error
+              {importResult.errors.length === 1 ? "" : "s"}
+            </p>
+          </div>
+          {importResult.report.length === 0 &&
+          importResult.errors.length === 0 ? (
+            <p className="text-xs text-(--brand-text-muted)">
+              No Counted cells differed from current Available.
+            </p>
+          ) : (
+            <ul className="max-h-48 space-y-1 overflow-y-auto font-mono text-xs">
+              {importResult.report.map((line) => (
+                <li key={`${line.label}-${line.after}`}>
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    M
+                  </span>{" "}
+                  {line.label}: {line.before} → {line.after} (Δ{" "}
+                  {line.delta > 0 ? `+${line.delta}` : line.delta})
+                </li>
+              ))}
+              {importResult.errors.map((err) => (
+                <li key={`${err.label}-${err.error}`} className="text-red-600">
+                  E {err.label}: {err.error}
+                </li>
+              ))}
+            </ul>
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            className="mt-2 h-7"
+            onClick={() => setImportResult(null)}
+          >
+            Dismiss
+          </Button>
+        </div>
+      ) : null}
 
       {error ? (
         <p className="text-sm text-red-600">{error}</p>
@@ -178,14 +262,37 @@ export default function StockAdjustmentsVariantsPage() {
                     {row.totalAvailable}
                   </TableCell>
                   <TableCell className="text-right">
-                    <Button asChild size="sm" variant="outline">
-                      <Link
-                        href={`/inventory/stock-adjustments/${productId}/${row.id}`}
+                    <div className="inline-flex items-center gap-2">
+                      <input
+                        ref={(el) => {
+                          fileInputRefs.current[row.id] = el;
+                        }}
+                        type="file"
+                        accept=".xlsx,.xls"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) void onImportFile(row, file);
+                        }}
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={importingId != null}
+                        onClick={() => fileInputRefs.current[row.id]?.click()}
                       >
-                        Open matrix
-                        <ArrowRight className="size-3.5" />
-                      </Link>
-                    </Button>
+                        <Upload className="size-3.5" />
+                        {importingId === row.id ? "Importing…" : "Import"}
+                      </Button>
+                      <Button asChild size="sm" variant="outline">
+                        <Link
+                          href={`/inventory/stock-adjustments/${productId}/${row.id}`}
+                        >
+                          Open matrix
+                          <ArrowRight className="size-3.5" />
+                        </Link>
+                      </Button>
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}

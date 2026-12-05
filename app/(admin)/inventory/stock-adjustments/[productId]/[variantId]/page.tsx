@@ -3,11 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import {
-  ArrowLeft,
-  RefreshCw,
-  Save,
-} from "lucide-react";
+import { ArrowLeft, Save } from "lucide-react";
 import { AdminPage } from "@/components/admin-shell";
 import { DetailSkeleton } from "@/components/admin-skeletons";
 import { StockAdjustmentMatrixPanel } from "@/components/catalog/stock-adjustment-matrix-panel";
@@ -31,8 +27,6 @@ import {
   type PowerWiseVariantMatrix,
 } from "@/app/lib/admin-power-wise-stock";
 
-type SelectionMode = "single" | "row" | "column";
-
 export default function StockAdjustmentMatrixPage() {
   const params = useParams();
   const productId =
@@ -44,8 +38,8 @@ export default function StockAdjustmentMatrixPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Selection state
-  const [mode, setMode] = useState<SelectionMode>("single");
+  // Selection state (Stock Matrix–style bulk select)
+  const [selectMode, setSelectMode] = useState(false);
   const [selectedCells, setSelectedCells] = useState<Set<string>>(new Set());
   const [cellQtys, setCellQtys] = useState<Record<string, string>>({});
   const [bulkQty, setBulkQty] = useState("");
@@ -104,51 +98,25 @@ export default function StockAdjustmentMatrixPage() {
     }
   }
 
-  // Cell key helpers
-  const getCellKey = (variantId: string, sph: number, cyl: number) =>
-    `${variantId}:${sph.toFixed(2)}:${cyl.toFixed(2)}`;
-
-  // Selection handlers
-  const handleCellClick = useCallback(
-    (cellKey: string, shiftKey: boolean) => {
-      setSelectedCells((prev) => {
-        const next = new Set(prev);
-        if (shiftKey) {
-          if (next.has(cellKey)) next.delete(cellKey);
-          else next.add(cellKey);
-        } else {
-          if (next.has(cellKey) && next.size === 1) next.clear();
-          else {
-            next.clear();
-            next.add(cellKey);
-          }
-        }
-        return next;
-      });
-    },
-    []
-  );
-
-  const handleRowClick = useCallback((rowKey: string) => {
-    // Select all cells in this row (all ADD columns)
-    if (!data) return;
-    const row = data.variants.find((v) => v.id === rowKey);
-    // Actually, rowKey is the sheet row key, not variant id
-    // We need to find all cells in this row across all data columns
-    // For now, select cells whose key starts with the row's variant ids
-    // This is simplified — in practice, we'd track row→cell mapping
+  const handleToggleCell = useCallback((cellKey: string) => {
     setSelectedCells((prev) => {
       const next = new Set(prev);
-      // Toggle: if all cells in row already selected, deselect; else select all
-      // Since we don't have row→cell mapping here, just toggle mode
+      if (next.has(cellKey)) next.delete(cellKey);
+      else next.add(cellKey);
       return next;
     });
-  }, [data]);
+  }, []);
 
-  const handleColumnClick = useCallback((colKey: string) => {
-    // Select all cells in this column
+  const handleToggleBatch = useCallback((keys: string[]) => {
+    if (keys.length === 0) return;
     setSelectedCells((prev) => {
       const next = new Set(prev);
+      const allSelected = keys.every((k) => next.has(k));
+      if (allSelected) {
+        for (const k of keys) next.delete(k);
+      } else {
+        for (const k of keys) next.add(k);
+      }
       return next;
     });
   }, []);
@@ -156,6 +124,13 @@ export default function StockAdjustmentMatrixPage() {
   const handleCellQtyChange = useCallback((cellKey: string, value: string) => {
     setCellQtys((prev) => ({ ...prev, [cellKey]: value }));
   }, []);
+
+  const dirtyQtyKeys = Object.keys(cellQtys).filter(
+    (k) => cellQtys[k]?.trim() !== ""
+  );
+  const saveTargetCount = selectMode
+    ? selectedCells.size
+    : dirtyQtyKeys.length;
 
   const handleDownload = useCallback(
     async (format: "xlsx" | "pdf") => {
@@ -188,9 +163,16 @@ export default function StockAdjustmentMatrixPage() {
   }, []);
 
   const handleSave = useCallback(async () => {
-    if (selectedCells.size === 0) return;
+    const targetKeys = selectMode
+      ? [...selectedCells]
+      : Object.keys(cellQtys).filter((k) => cellQtys[k]?.trim() !== "");
+    if (targetKeys.length === 0) return;
     if (reasonCode === "other" && !reasonText.trim()) {
-      setSaveError("Reason text is required when reason is 'Other'.");
+      setSaveError("Reason text is required when purpose is Other.");
+      return;
+    }
+    if (selectMode && bulkQty.trim() === "") {
+      setSaveError("Enter a new quantity to apply to the selected cells.");
       return;
     }
 
@@ -210,13 +192,12 @@ export default function StockAdjustmentMatrixPage() {
         reasonText?: string;
       }> = [];
 
-      for (const cellKey of selectedCells) {
+      for (const cellKey of targetKeys) {
         const qty =
-          bulkQty.trim() !== ""
+          selectMode && bulkQty.trim() !== ""
             ? Number(bulkQty)
             : Number(cellQtys[cellKey] ?? "");
         if (!Number.isFinite(qty) || qty < 0) continue;
-
         // Find the leaf for this cell key
         const leafEntry = Object.entries(data?.leaves ?? {}).find(
           ([k]) => k === cellKey
@@ -297,6 +278,7 @@ export default function StockAdjustmentMatrixPage() {
       setSaving(false);
     }
   }, [
+    selectMode,
     selectedCells,
     cellQtys,
     bulkQty,
@@ -325,7 +307,7 @@ export default function StockAdjustmentMatrixPage() {
   return (
     <AdminPage
       title={data?.name || "Adjustment matrix"}
-      subtitle="Edit on-hand quantities with reason. Single or bulk row/column select."
+      subtitle="Edit on-hand quantities. Use Bulk select for row/column multi-select."
     >
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Button asChild variant="outline" size="sm" className="h-9">
@@ -342,7 +324,30 @@ export default function StockAdjustmentMatrixPage() {
         {meta ? (
           <span className="text-xs text-(--brand-text-muted)">{meta}</span>
         ) : null}
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-9"
+            disabled={!data || exporting != null}
+            onClick={() => void handleDownload("xlsx")}
+          >
+            {exporting === "xlsx" ? "…" : "Excel"}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-9"
+            disabled={!data || exporting != null}
+            onClick={() => void handleDownload("pdf")}
+          >
+            {exporting === "pdf" ? "…" : "PDF"}
+          </Button>
+        </div>
       </div>
+      {exportError ? (
+        <p className="mb-3 text-sm text-red-600">{exportError}</p>
+      ) : null}
 
       {error ? (
         <p className="text-sm text-red-600">{error}</p>
@@ -350,93 +355,108 @@ export default function StockAdjustmentMatrixPage() {
         <DetailSkeleton />
       ) : (
         <div className="space-y-4">
-          {/* Mode + Save toolbar */}
-          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-(--brand-card-border) bg-(--brand-card) px-4 py-3">
-            <span className="text-xs font-semibold text-(--brand-text-muted)">
-              Mode:
-            </span>
-            {(["single", "row", "column"] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setMode(m)}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                  mode === m
-                    ? "bg-(--brand-primary)/10 text-(--brand-primary)"
-                    : "text-(--brand-text-muted) hover:text-(--brand-text)"
-                }`}
-              >
-                {m.charAt(0).toUpperCase() + m.slice(1)}
-              </button>
-            ))}
-            <span className="ml-2 text-xs text-(--brand-text-muted)">
-              Selected: {selectedCells.size} cell{selectedCells.size === 1 ? "" : "s"}
-            </span>
+          {/* Adjustment form — full-width bar, tight vertical 2×2 */}
+          <div className="w-full rounded-lg border border-(--brand-card-border) bg-(--brand-card) px-4 py-2.5">
+            <div className="grid grid-cols-1 items-center gap-x-8 gap-y-2 sm:grid-cols-2">
+              {/* Row 1 Col 1 — bulk select */}
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={selectMode ? "default" : "outline"}
+                  className="h-8 w-36"
+                  onClick={() => {
+                    setSelectMode((v) => {
+                      if (v) setSelectedCells(new Set());
+                      return !v;
+                    });
+                  }}
+                >
+                  {selectMode ? "Done selecting" : "Bulk select"}
+                </Button>
+                {selectMode ? (
+                  <span className="text-xs font-bold tabular-nums text-sky-600 dark:text-sky-400">
+                    {selectedCells.size} selected
+                  </span>
+                ) : dirtyQtyKeys.length > 0 ? (
+                  <span className="text-xs text-(--brand-text-muted)">
+                    {dirtyQtyKeys.length} cell
+                    {dirtyQtyKeys.length === 1 ? "" : "s"} with qty
+                  </span>
+                ) : null}
+              </div>
 
-            <div className="ml-auto flex flex-wrap items-center gap-2">
-              {mode !== "single" ? (
+              {/* Row 1 Col 2 — purpose */}
+              <div className="flex items-center gap-2">
+                <label className="shrink-0 text-xs font-semibold text-(--brand-text)">
+                  Purpose
+                </label>
+                <AdminSelect
+                  value={reasonCode}
+                  onValueChange={setReasonCode}
+                  options={CATALOG_STOCK_ADJUSTMENT_REASONS.map((r) => ({
+                    value: r,
+                    label: CATALOG_STOCK_ADJUSTMENT_REASON_LABELS[r],
+                  }))}
+                  triggerClassName="h-8 w-96"
+                />
+                {reasonCode === "other" ? (
+                  <Input
+                    className="h-8 w-40"
+                    placeholder="Describe purpose"
+                    value={reasonText}
+                    onChange={(e) => setReasonText(e.target.value)}
+                  />
+                ) : null}
+              </div>
+
+              {/* Row 2 Col 1 — new quantity (always visible; disabled outside bulk) */}
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="adj-bulk-qty"
+                  className="shrink-0 text-xs font-semibold text-(--brand-text)"
+                >
+                  New quantity
+                </label>
                 <Input
-                  className="h-8 w-20"
+                  id="adj-bulk-qty"
+                  className="h-8 w-28"
                   type="number"
                   min={0}
-                  placeholder="New qty"
+                  inputMode="numeric"
+                  placeholder="0"
                   value={bulkQty}
+                  disabled={!selectMode}
                   onChange={(e) => setBulkQty(e.target.value)}
                 />
-              ) : null}
-              <AdminSelect
-                value={reasonCode}
-                onValueChange={setReasonCode}
-                options={CATALOG_STOCK_ADJUSTMENT_REASONS.map((r) => ({
-                  value: r,
-                  label: CATALOG_STOCK_ADJUSTMENT_REASON_LABELS[r],
-                }))}
-                triggerClassName="h-8 min-w-36"
-              />
-              {reasonCode === "other" ? (
-                <Input
-                  className="h-8 w-40"
-                  placeholder="Reason text"
-                  value={reasonText}
-                  onChange={(e) => setReasonText(e.target.value)}
-                />
-              ) : null}
-              <Button
-                size="sm"
-                className="h-8"
-                disabled={selectedCells.size === 0 || saving}
-                onClick={() => void handleSave()}
-              >
-                <Save className="size-3.5" />
-                {saving ? "Saving…" : "Save"}
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-8"
-                disabled={!data || exporting != null}
-                onClick={() => void handleDownload("xlsx")}
-              >
-                Excel
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-8"
-                disabled={!data || exporting != null}
-                onClick={() => void handleDownload("pdf")}
-              >
-                PDF
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-8"
-                disabled={selectedCells.size === 0 || saving}
-                onClick={handleReset}
-              >
-                Reset
-              </Button>
+              </div>
+
+              {/* Row 2 Col 2 — save / reset */}
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  className="h-8"
+                  disabled={saveTargetCount === 0 || saving}
+                  onClick={() => void handleSave()}
+                >
+                  <Save className="size-3.5" />
+                  {saving ? "Saving…" : "Save"}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8"
+                  disabled={
+                    saving ||
+                    (selectedCells.size === 0 &&
+                      dirtyQtyKeys.length === 0 &&
+                      bulkQty === "")
+                  }
+                  onClick={handleReset}
+                >
+                  Reset
+                </Button>
+              </div>
             </div>
           </div>
 
@@ -445,9 +465,6 @@ export default function StockAdjustmentMatrixPage() {
           ) : null}
           {saveSuccess ? (
             <p className="text-sm text-emerald-700">{saveSuccess}</p>
-          ) : null}
-          {exportError ? (
-            <p className="text-sm text-red-600">{exportError}</p>
           ) : null}
 
           {/* Matrix */}
@@ -466,13 +483,12 @@ export default function StockAdjustmentMatrixPage() {
             family={data.family}
             familyLabel={data.family.name}
             stockLeaves={stockLeaves}
+            selectMode={selectMode}
             selectedCells={selectedCells}
             cellQtys={cellQtys}
-            onCellClick={handleCellClick}
-            onRowClick={handleRowClick}
-            onColumnClick={handleColumnClick}
+            onToggleCell={handleToggleCell}
+            onToggleBatch={handleToggleBatch}
             onCellQtyChange={handleCellQtyChange}
-            mode={mode}
           />
 
           {/* History table */}

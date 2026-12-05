@@ -177,7 +177,7 @@ Click card → Level 2.
 | Read-only | No Threshold/Target inputs; no Add to Cart; no Run reorder |
 | Coverage | Same `buildCatalogMatrix` rules as catalog — **all ADD/eye variants** that share this power range + axis |
 | Cell UI | **Single line** `onHand / reserved / available / blocked` (never wrap to two lines). Missing leaf → `0 / 0 / 0 / 0` |
-| Download | Excel + PDF of **this** matrix; export text matches the same four values |
+| Download | Excel + PDF of **this** matrix only. Excel uses the **same shell** as Stock Check (merged product name, SKU, meta row, catalog stubs + ADD/Eye columns); each data column has four sub-columns **OH \| R \| Av \| Bl** with a short legend (`OH = On-hand · …`) and soft header fills. PDF companion prints the same four values as `OH/R/Av/Bl` text. |
 | Navigation | Link optional: “Edit thresholds on Stock Matrix” → `/inventory/stock-matrix/[productId]` (nice-to-have) |
 
 ---
@@ -253,8 +253,8 @@ Skills: `drishx-repo`, `drishx-nextjs`, `drishx-prisma`, `drishx-api-auth-audit`
 - [ ] Missing leaf → `0 / 0 / 0 / 0`  
 - [ ] Disabled cross cells remain non-stock  
 - [ ] `available = onHand − reserved − blocked` (shared helper)  
-- [ ] Excel download of that matrix  
-- [ ] PDF download of that matrix  
+- [x] Excel download of that matrix (shared shell + OH/R/Av/Bl sub-columns)  
+- [x] PDF download of that matrix  
 - [ ] No Run reorder on Power-wise  
 - [ ] No Threshold/Target edit on Power-wise  
 - [ ] Old flat Power-wise table gone  

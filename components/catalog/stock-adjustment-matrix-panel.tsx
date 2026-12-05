@@ -4,7 +4,6 @@ import { useMemo } from "react";
 import {
   buildCatalogMatrix,
   toCatalogMatrixVariants,
-  type CatalogMatrixCell,
   type CatalogMatrixFamilyCaps,
   type CatalogMatrixSheet,
   type CatalogMatrixStubColumn,
@@ -48,26 +47,24 @@ export function StockAdjustmentMatrixPanel({
   familyLabel,
   className,
   stockLeaves,
+  selectMode,
   selectedCells,
   cellQtys,
-  onCellClick,
-  onRowClick,
-  onColumnClick,
+  onToggleCell,
+  onToggleBatch,
   onCellQtyChange,
-  mode,
 }: {
   variants: VariantLike[];
   family: CatalogMatrixFamilyCaps;
   familyLabel?: string | null;
   className?: string;
   stockLeaves?: Record<string, StockAdjustmentLeafView>;
+  selectMode: boolean;
   selectedCells: Set<string>;
   cellQtys: Record<string, string>;
-  onCellClick: (cellKey: string, shiftKey: boolean) => void;
-  onRowClick: (rowKey: string) => void;
-  onColumnClick: (colKey: string) => void;
+  onToggleCell: (cellKey: string) => void;
+  onToggleBatch: (cellKeys: string[]) => void;
   onCellQtyChange: (cellKey: string, value: string) => void;
-  mode: "single" | "row" | "column";
 }) {
   const model = useMemo(
     () =>
@@ -88,21 +85,21 @@ export function StockAdjustmentMatrixPanel({
   return (
     <div className={cn("space-y-6", className)}>
       <p className="text-xs text-(--brand-text-muted)">
-        Each cell shows Available (live, muted) + editable on-hand input. Select
-        cells (single/row/column) then set qty + reason and Save.
+        Each cell shows Available beside the on-hand input. Use{" "}
+        <span className="font-medium text-(--brand-text)">Bulk select</span> to
+        multi-select cells, or click a row/column header while selecting.
       </p>
       {model.sheets.map((sheet) => (
         <StockAdjustmentSheet
           key={sheet.key}
           sheet={sheet}
           stockLeaves={stockLeaves}
+          selectMode={selectMode}
           selectedCells={selectedCells}
           cellQtys={cellQtys}
-          onCellClick={onCellClick}
-          onRowClick={onRowClick}
-          onColumnClick={onColumnClick}
+          onToggleCell={onToggleCell}
+          onToggleBatch={onToggleBatch}
           onCellQtyChange={onCellQtyChange}
-          mode={mode}
         />
       ))}
     </div>
@@ -112,23 +109,21 @@ export function StockAdjustmentMatrixPanel({
 function StockAdjustmentSheet({
   sheet,
   stockLeaves,
+  selectMode,
   selectedCells,
   cellQtys,
-  onCellClick,
-  onRowClick,
-  onColumnClick,
+  onToggleCell,
+  onToggleBatch,
   onCellQtyChange,
-  mode,
 }: {
   sheet: CatalogMatrixSheet;
   stockLeaves?: Record<string, StockAdjustmentLeafView>;
+  selectMode: boolean;
   selectedCells: Set<string>;
   cellQtys: Record<string, string>;
-  onCellClick: (cellKey: string, shiftKey: boolean) => void;
-  onRowClick: (rowKey: string) => void;
-  onColumnClick: (colKey: string) => void;
+  onToggleCell: (cellKey: string) => void;
+  onToggleBatch: (cellKeys: string[]) => void;
   onCellQtyChange: (cellKey: string, value: string) => void;
-  mode: "single" | "row" | "column";
 }) {
   const dataWidth = 96;
 
@@ -161,13 +156,31 @@ function StockAdjustmentSheet({
               {sheet.dataColumns.map((column) => (
                 <th
                   key={column.key}
-                  className={`sticky top-0 z-10 border border-(--brand-card-border) bg-(--brand-card) px-1 py-1.5 text-center font-semibold text-(--brand-text) ${
-                    mode === "column" ? "cursor-pointer hover:bg-(--brand-primary)/10" : ""
-                  }`}
+                  className={cn(
+                    "sticky top-0 z-10 border border-(--brand-card-border) bg-(--brand-card) px-1 py-1.5 text-center font-semibold text-(--brand-text)",
+                    selectMode && "cursor-pointer hover:bg-(--brand-primary)/15"
+                  )}
                   style={{ minWidth: dataWidth }}
-                  onClick={() => {
-                    if (mode === "column") onColumnClick(column.key);
-                  }}
+                  onClick={
+                    selectMode
+                      ? () => {
+                          const colKeys: string[] = [];
+                          for (const r of sheet.rows) {
+                            const c = r.cells[column.key];
+                            if (c?.allowed && c.present && c.variantId) {
+                              colKeys.push(
+                                encodeStockLeafKey(
+                                  c.variantId,
+                                  c.cellKey.sph,
+                                  c.cellKey.cyl
+                                )
+                              );
+                            }
+                          }
+                          onToggleBatch(colKeys);
+                        }
+                      : undefined
+                  }
                 >
                   {column.label}
                 </th>
@@ -182,19 +195,35 @@ function StockAdjustmentSheet({
               >
                 {sheet.stubColumns.map((stub, index) => {
                   const { left, width } = stubLeft(sheet, index);
-                  const isRowHeader = stub.key === sheet.stubColumns[0]?.key;
                   return (
                     <td
                       key={stub.key}
-                      className={`sticky z-10 border border-(--brand-card-border) bg-(--brand-card) px-2 py-1 font-semibold whitespace-nowrap text-(--brand-text) ${
-                        mode === "row" && isRowHeader
-                          ? "cursor-pointer hover:bg-(--brand-primary)/10"
-                          : ""
-                      }`}
+                      className={cn(
+                        "sticky z-10 border border-(--brand-card-border) bg-(--brand-card) px-2 py-1 font-semibold whitespace-nowrap text-(--brand-text)",
+                        selectMode &&
+                          "cursor-pointer hover:bg-(--brand-primary)/15"
+                      )}
                       style={{ left, width, minWidth: width }}
-                      onClick={() => {
-                        if (mode === "row" && isRowHeader) onRowClick(row.key);
-                      }}
+                      onClick={
+                        selectMode
+                          ? () => {
+                              const rowKeys: string[] = [];
+                              for (const col of sheet.dataColumns) {
+                                const c = row.cells[col.key];
+                                if (c?.allowed && c.present && c.variantId) {
+                                  rowKeys.push(
+                                    encodeStockLeafKey(
+                                      c.variantId,
+                                      c.cellKey.sph,
+                                      c.cellKey.cyl
+                                    )
+                                  );
+                                }
+                              }
+                              onToggleBatch(rowKeys);
+                            }
+                          : undefined
+                      }
                     >
                       {row.stub[stub.key] ?? "—"}
                     </td>
@@ -210,10 +239,12 @@ function StockAdjustmentSheet({
                           cell.cellKey.cyl
                         )
                       : null;
-                  const isSelected = cellKey ? selectedCells.has(cellKey) : false;
+                  const isSelected = cellKey
+                    ? selectedCells.has(cellKey)
+                    : false;
                   const leaf =
                     cellKey && stockLeaves
-                      ? stockLeaves[cellKey] ?? { available: 0 }
+                      ? (stockLeaves[cellKey] ?? { available: 0 })
                       : { available: 0 };
 
                   if (!cell || !cell.allowed) {
@@ -232,7 +263,7 @@ function StockAdjustmentSheet({
                     );
                   }
 
-                  if (!cell.present || !cell.variantId) {
+                  if (!cell.present || !cell.variantId || !cellKey) {
                     return (
                       <td
                         key={column.key}
@@ -251,31 +282,44 @@ function StockAdjustmentSheet({
                       style={{ minWidth: dataWidth }}
                     >
                       <div
-                        className={`flex h-10 items-center gap-1 rounded-md border px-1.5 tabular-nums transition-colors ${
+                        className={cn(
+                          "flex h-10 items-center justify-center gap-1 rounded-md border px-1 tabular-nums transition-colors",
                           isSelected
-                            ? "border-(--brand-primary) bg-(--brand-primary)/5"
-                            : "border-(--brand-card-border) bg-(--brand-bg)/40"
-                        } ${mode === "single" ? "cursor-pointer" : ""}`}
-                        onClick={(e) => {
-                          if (mode === "single" && cellKey) {
-                            onCellClick(cellKey, e.shiftKey);
-                          }
-                        }}
+                            ? "border-sky-500 bg-sky-500/15 ring-2 ring-sky-500"
+                            : "border-(--brand-card-border) bg-(--brand-bg)/40",
+                          selectMode && "cursor-pointer select-none"
+                        )}
+                        onClick={
+                          selectMode
+                            ? () => onToggleCell(cellKey)
+                            : undefined
+                        }
                       >
-                        <span className="text-[10px] text-(--brand-text-muted)">
-                          Av:{leaf.available}
-                        </span>
+                        <div className="flex shrink-0 items-baseline gap-0.5 leading-none">
+                          <span className="text-[10px] font-medium text-(--brand-text-muted)">
+                            Av
+                          </span>
+                          <span className="text-sm font-bold text-emerald-700 dark:text-emerald-400">
+                            {leaf.available}
+                          </span>
+                        </div>
                         <input
                           type="number"
                           inputMode="numeric"
                           min={0}
-                          value={cellKey ? cellQtys[cellKey] ?? "" : ""}
+                          value={cellQtys[cellKey] ?? ""}
                           onChange={(e) => {
-                            if (cellKey) onCellQtyChange(cellKey, e.target.value);
+                            onCellQtyChange(cellKey, e.target.value);
                           }}
                           onClick={(e) => e.stopPropagation()}
-                          className="h-7 w-12 rounded border border-(--brand-input-border) bg-(--brand-input-bg) px-1 text-center text-[11px] font-semibold text-(--brand-text) focus:outline-none focus:ring-1 focus:ring-(--brand-primary)"
+                          disabled={selectMode}
+                          readOnly={selectMode}
+                          className={cn(
+                            "h-7 w-11 shrink-0 rounded border border-(--brand-input-border) bg-(--brand-input-bg) px-0.5 text-center text-xs font-semibold text-(--brand-text) focus:outline-none focus:ring-1 focus:ring-(--brand-primary)",
+                            selectMode && "pointer-events-none opacity-70"
+                          )}
                           placeholder="—"
+                          aria-label={`New on-hand (Available ${leaf.available})`}
                         />
                       </div>
                     </td>
