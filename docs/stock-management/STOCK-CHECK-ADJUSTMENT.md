@@ -78,7 +78,7 @@ The **business logic and audit trail already exist**. This slice replaces the **
 | 5 | Level 3 matrix = same catalog matrix shell (SPH×CYL stubs + ADD columns) |
 | 6 | **Stock Check matrix cells:** Available only (live) + blank actual column for download (`x / _`). Cross/`allowed: false` cells = `×`. |
 | 7 | **Stock Adjustment matrix cells:** Available (live, read-only reference) + editable on-hand input. No per-cell reason text. |
-| 8 | **Freeze batch** (Stock Check only): cart-like — select multiple ranges → freeze (snapshot on-hand) → download all sheets → staff counts → unfreeze/resolve via Adjustments. Show freeze status clearly. |
+| 8 | **Freeze cart (sheet-scoped):** Level 2 Add to cart → localStorage staging → Freeze cart page freezes each sheet as its own server session (`productId` + `groupKey` + `seedVariantId`). States: `OPEN` → `RESOLVING` → `VERIFIED`, or `CANCELLED`. Excel zip optional. No TTL. Floating bubble when staging or active freezes exist. Freeze needs existing `LensProductPower` leaves; on `NO_LEAVES`, freeze cart offers **Create those leaves** (ensure API materializes allowed cells at qty 0 — not part of freeze start). |
 | 9 | **Stock Adjustment edit modes:** (a) single cell click → type qty + reason → save; (b) bulk row/column select → one reason + qty → applies to all selected cells; (c) **sheet-scoped Excel import** of the shared Stock Check Available/Counted workbook on Level 2 |
 | 10 | **Reason:** one reason per save action (not per cell). Import reason = `physical_mismatch`. |
 | 11 | **Audit:** each leaf change creates an audited adjustment record (qty before → after, reason, user, timestamp). |
@@ -134,32 +134,24 @@ Stock Adjustment matrix shows `available` as reference + editable on-hand.
 │  │  Color ▾  Diameter ▾  Progressive type ▾                       │  │
 │  └────────────────────────────────────────────────────────────────┘  │
 ├─────────────────────────────────────────────────────────────────────┤
-│  [Freeze batch toolbar — Stock Check only]                          │
-│  [Freeze selected (N)]  [Frozen batches ▾]  [Download all]         │
-├─────────────────────────────────────────────────────────────────────┤
-│  Parent rows (table):                                               │
-│  ☐ Product (attrs) │ Family │ Sheets │ On-Hand │ Avail │ R │ Bl │ │
-│  ☐ … → Open sheets                                                  │
+│  Parent rows (table) → Open sheets                                  │
+│  Floating freeze-cart bubble (when staging or OPEN/RESOLVING > 0)   │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-**Parent list columns:** ☐ Select · Product (name + attr line) · Family · **Sheets** (Level 2 count = distinct power range + axis) · On-Hand · Available · Reserved · Blocked · Active shortages · Open sheets →.
+**Parent list columns:** Product (name + attr line) · Family · **Sheets** · On-Hand · Available · Reserved · Active shortages · Open sheets →.
 
-**Filter card:** same attribute set as Power-wise Level 1 (Family, Base, Material, Index, Coating, Color, Diameter, Progressive type) + text search. `shortageOnly` toggle optional.
+**Filter card:** same attribute set as Power-wise Level 1 + text search. `shortageOnly` toggle optional.
 
-**Stock Check extra — freeze-batch toolbar:**
-- Checkbox column on each parent row (and each variant sheet row on Level 2) for multi-select
-- "Freeze selected" button → creates a freeze batch (snapshot on-hand for all selected leaves)
-- "Frozen batches" dropdown → list of active batches with status (Frozen / Counted / Resolved)
-- "Download all" → downloads all sheets in the batch as one Excel/PDF
+**Freeze entry:** Level 2 **Add to freeze cart** (not product-wide select). Bubble → `/inventory/stock-checks/freeze-cart`.
 
 ### 4.2 Level 2 — Variant sheet list (both modules)
 
 **Routes:** `/inventory/stock-adjustments/[productId]` and `/inventory/stock-checks/[productId]`
 
-Same as Power-wise Level 2 — one row per power range + axis sheet. Columns: ☐ Select · Power range · Axis · ADD columns · Eye · Variants · On-hand · Available · Open matrix →.
+Same as Power-wise Level 2 — one row per power range + axis sheet. Columns: Power range · Axis · ADD · Eye · Variants · On-hand · Available · **Add to cart** / status · Open matrix →.
 
-Click row → Level 3. Checkbox for freeze-batch selection (Stock Check only).
+Click Open matrix → Level 3. Sheets already `OPEN`/`RESOLVING` cannot be re-staged.
 
 ### 4.3 Level 3 — Stock Check matrix
 
@@ -197,8 +189,9 @@ Click row → Level 3. Checkbox for freeze-batch selection (Stock Check only).
 1. Select multiple parents/variant sheets via checkboxes
 2. Click "Freeze selected" → creates a freeze batch (snapshot on-hand for all selected leaves)
 3. Download all sheets (Excel/PDF) for the batch
-4. Staff counts offline
-5. Admin unfreezes + resolves discrepancies via Stock Adjustments
+4. Staff counts offline (Excel optional)
+5. Admin opens Verify… on freeze cart: Cancel / Verify same / Change manually / Import Excel
+6. Manual or Import moves session to `RESOLVING`; Adj/import allowed with `freezeSessionId`; then **Complete freeze**
 
 ### 4.4 Level 3 — Stock Adjustment matrix
 
@@ -228,6 +221,7 @@ Click row → Level 3. Checkbox for freeze-batch selection (Stock Check only).
 | Selection | Same pattern as Stock Matrix: **Bulk select** toggle → click cell / SPH row stub / ADD column header to toggle; Done selecting clears multi-select. Outside bulk select, type qty in cells and Save those dirty cells. |
 | Save (single) | One adjustment record per selected cell (qty before → after, reason) |
 | Save (bulk row/col) | N adjustment records, same reason for all |
+| Leaf identity | Adj L3 save and Excel import both resolve by `variantId + sph + cyl` (server upsert if missing). Freeze still needs existing leaves (ensure API). |
 | After save | Cell shows new Available, selection clears, toast with count |
 | Export | Excel/PDF: shared matrix shell + **Available only** per cell (reference dump; not the Check Available\|Counted roundtrip file) |
 | Import | **Level 2 only:** upload filled Stock Check Available/Counted workbook for that sheet → skip unchanged → apply diffs as `physical_mismatch` → show report |
@@ -246,16 +240,20 @@ Reuse adjustment/check-session + power-wise matrix APIs, plus the shared Check�
 | GET | `/api/admin/stock/power-wise/products/:productId/variants` | Level 2 sheet list |
 | GET | `/api/admin/stock/power-wise/products/:productId/variants/:variantId/matrix` | Level 3 matrix data |
 | GET | `/api/admin/stock/check-export/:productId/:variantId?format=xlsx\|pdf` | Shared Available/Counted workbook (or PDF companion) |
-| POST | `/api/admin/stock/adjustments/import` | Sheet-scoped import (`file` + `productId` + `variantId`) → `{ applied, skipped, errors, report }` |
-| POST | `/api/admin/stock/adjustments` | Create single adjustment (existing) |
-| POST | `/api/admin/stock/adjustments` (bulk) | Create bulk adjustments (existing) |
+| POST | `/api/admin/stock/check-export/zip` | Zip of per-sheet Available/Counted workbooks (`sheets: [{ productId, variantId }]`) |
+| POST | `/api/admin/stock/adjustments/import` | Sheet-scoped import (`file` + `productId` + `variantId` + optional `freezeSessionId` when RESOLVING) |
+| POST | `/api/admin/stock/adjustments` | Create single/bulk adjustments; pass `freezeSessionId` while RESOLVING |
 | GET | `/api/admin/stock/adjustments` | Adjustment history (existing) |
-| POST | `/api/admin/stock/check-sessions` | Start + freeze session (existing) |
-| GET | `/api/admin/stock/check-sessions` | List sessions (existing) |
+| POST | `/api/admin/stock/check-sessions` | Sheet freeze: `{ productId, seedVariantId }` or batch `{ sheets: [{ productId, variantId }] }` |
+| POST | `/api/admin/stock/sheet-leaves/ensure` | Materialize missing **matrix-allowed** SPH×CYL leaves for a sheet at qty/thresholds 0 (`{ productId, variantId, preview? }`). Not part of freeze start — used when freeze returns `NO_LEAVES`. |
+| GET | `/api/admin/stock/check-sessions?activeOnly=1` | List OPEN+RESOLVING (bubble + freeze cart) |
 | GET | `/api/admin/stock/check-sessions/:id` | Session detail (existing) |
-| POST | `/api/admin/stock/check-sessions/:id/counts` | Save counts (existing) |
-| POST | `/api/admin/stock/check-sessions/:id/verify` | Verify + adjust (existing) |
-| POST | `/api/admin/stock/check-sessions/:id/cancel` | Cancel + unfreeze (existing) |
+| POST | `/api/admin/stock/check-sessions/:id/resolve` | OPEN → RESOLVING |
+| POST | `/api/admin/stock/check-sessions/:id/complete` | RESOLVING → VERIFIED |
+| POST | `/api/admin/stock/check-sessions/:id/verify-same` | OPEN → VERIFIED (no qty change) |
+| POST | `/api/admin/stock/check-sessions/:id/cancel` | Cancel + unfreeze (OPEN or RESOLVING) |
+| POST | `/api/admin/stock/check-sessions/:id/counts` | Employee count path (legacy; keep) |
+| POST | `/api/admin/stock/check-sessions/:id/verify` | Legacy verify+adjust (keep) |
 
 Auth: admin (same as other `/api/admin/stock/*`).
 
@@ -264,6 +262,7 @@ Auth: admin (same as other `/api/admin/stock/*`).
 - `fetchCatalogStockPowers`, `fetchCatalogStockAdjustments`
 - `createCatalogStockAdjustmentRequest`, `createBulkCatalogStockAdjustmentsRequest`
 - Check-session helpers: `fetchCatalogStockCheckSessions`, `startCatalogStockCheckRequest`, `cancelCatalogStockCheckRequest`, …
+- `ensureCatalogSheetLeavesRequest` — preview/create missing allowed leaves after `NO_LEAVES`
 
 ---
 
@@ -274,7 +273,7 @@ Auth: admin (same as other `/api/admin/stock/*`).
 | **P0** | Handoff doc + Level 1 filter card + parent list for both modules | Pages render with filter + parent rows |
 | **P1** | Level 2 variant sheet list for both (reuse power-wise API) | Can open one sheet |
 | **P2** | Stock Check Level 3: Available/blank matrix + shared Available/Counted Excel/PDF | Download is roundtrip workbook |
-| **P3** | Stock Check freeze batch flow (select + freeze + status badges + unfreeze) | Freeze/unfreeze works |
+| **P3** | Sheet freeze cart: staging localStorage, bubble, freeze-cart page, RESOLVING, verify dialog, zip | Sheet-scoped freeze/complete works |
 | **P4** | Stock Adjustment Level 3: single-cell edit + save (audited record) | Single adjustment record created |
 | **P5** | Stock Adjustment: bulk row/column select + multi non-contiguous + bulk save | Multi-record save works |
 | **P6** | Stock Adjustment: Excel export (shared shell + Available only) | Export matches on-screen Available |
@@ -314,17 +313,16 @@ Skills: `drishx-repo`, `drishx-nextjs`, `drishx-client-api`, `drishx-api-auth-au
 ## 8. Acceptance checklist
 
 ### Stock Check
-- [ ] Level 1: filter card + parent list + freeze-batch toolbar
-- [ ] Level 1: freeze selected ranges → snapshot on-hand
-- [ ] Level 1: frozen batches list with status badges
-- [ ] Level 1: download all sheets in a batch
-- [ ] Level 2: one row per range+axis sheet with select checkbox
-- [ ] Level 3: Available/blank matrix (`x / _` per cell)
-- [ ] Level 3: missing leaf → `0 / _`
-- [ ] Level 3: cross cells → `×`
-- [ ] Level 3: freeze/unfreeze this sheet with status badge + timestamp
+- [x] Level 1: filter card + parent list (no product-wide freeze toolbar)
+- [x] Level 2: Add to freeze cart per sheet; disable when OPEN/RESOLVING
+- [x] Freeze cart page: staging Freeze all, OPEN Verify…, RESOLVING Complete
+- [x] Verify dialog: Cancel / Verify same / Change manually / Import Excel
+- [x] Floating bubble when staging or active freezes > 0
+- [x] Official multi-sheet Excel zip + UI lock during download
+- [x] Level 3: sheet-scoped freeze badge + Cancel freeze (not product-wide)
 - [x] Level 3: Excel = shared Available/Counted workbook; PDF companion `available / _`
-- [ ] Admin only; no web/mobile changes
+- [x] Admin only; no web/mobile changes
+- [x] No TTL / expiry jobs on freeze sessions
 
 ### Stock Adjustment
 - [ ] Level 1: filter card + parent list (no freeze; **no** parent bulk SKU import)
@@ -357,4 +355,4 @@ Skills: `drishx-repo`, `drishx-nextjs`, `drishx-client-api`, `drishx-api-auth-au
 
 ## 9. One-line brief
 
-> Replace Stock Adjustments + Stock Checks with shared filter-card/parent-list → variant-sheets → matrix skeleton. Stock Check: Available/blank matrix (`x / _`) + freeze batch + shared Available/Counted Excel export. Stock Adjustment: Available + editable on-hand + single/bulk row-column select + Shift+click multi + one reason per save + **L2 sheet-scoped import of that same Excel** (diff report, `physical_mismatch`) + history table; audited per leaf; finance deferred; admin only. Implement from **this** file — do not rewrite CLIENT-PLAN / DEVELOPER-GUIDE.
+> Shared filter → sheets → matrix. Stock Check: Available/blank + **sheet freeze cart** (local staging → server OPEN/RESOLVING/VERIFIED, verify dialog, optional Excel zip, no TTL). Stock Adjustment: editable on-hand + bulk select + L2 import of Check Excel (`freezeSessionId` while RESOLVING); audited per leaf; admin only. Implement from **this** file — do not rewrite CLIENT-PLAN / DEVELOPER-GUIDE.

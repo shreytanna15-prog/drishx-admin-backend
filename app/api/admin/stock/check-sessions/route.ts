@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSessionOrUnauthorized } from "@/app/lib/session-auth";
 import { actorFromSession, buildAuditRequestContext } from "@/app/lib/audit";
 import {
+  batchStartCatalogStockCheckSheets,
   CatalogStockCheckError,
   listCatalogStockCheckSessions,
   startCatalogStockCheck,
@@ -23,8 +24,18 @@ export async function GET(req: NextRequest) {
 
   try {
     const sp = req.nextUrl.searchParams;
+    const statusesRaw = sp.get("statuses");
+    const statuses = statusesRaw
+      ? statusesRaw
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : null;
     const data = await listCatalogStockCheckSessions({
       status: sp.get("status") ?? undefined,
+      statuses,
+      activeOnly: sp.get("activeOnly") === "1" || sp.get("activeOnly") === "true",
+      productId: sp.get("productId"),
       page: Number(sp.get("page") ?? 1) || 1,
       limit: Number(sp.get("limit") ?? 20) || 20,
     });
@@ -41,7 +52,11 @@ export async function GET(req: NextRequest) {
   }
 }
 
-/** POST /api/admin/stock/check-sessions — start (freeze leaves). */
+/**
+ * POST /api/admin/stock/check-sessions — start freeze.
+ * Sheet-scoped: { productId, seedVariantId } or batch { sheets: [{ productId, variantId }] }.
+ * Legacy: { productId } whole product, or { powerIds }.
+ */
 export async function POST(req: NextRequest) {
   const auth = requireAdmin(req);
   if (auth.error) return auth.error;
@@ -51,15 +66,52 @@ export async function POST(req: NextRequest) {
       string,
       unknown
     > | null;
+    const actor = actorFromSession(auth.session);
+    const request = buildAuditRequestContext(req);
+    const notes = typeof body?.notes === "string" ? body.notes : null;
+
+    if (Array.isArray(body?.sheets)) {
+      const sheets = body!.sheets
+        .map((raw) => {
+          const row = (raw ?? {}) as Record<string, unknown>;
+          return {
+            productId: String(row.productId ?? "").trim(),
+            variantId: String(row.variantId ?? row.seedVariantId ?? "").trim(),
+          };
+        })
+        .filter((s) => s.productId && s.variantId);
+      if (sheets.length === 0) {
+        return NextResponse.json(
+          { error: "sheets must include productId and variantId.", code: "VALIDATION" },
+          { status: 400 }
+        );
+      }
+      const batch = await batchStartCatalogStockCheckSheets({
+        sheets,
+        notes,
+        actor,
+        request,
+      });
+      return NextResponse.json(batch, { status: 201 });
+    }
+
     const powerIds = Array.isArray(body?.powerIds)
       ? body!.powerIds.map((x) => String(x))
       : null;
+    const seedVariantId =
+      typeof body?.seedVariantId === "string"
+        ? body.seedVariantId
+        : typeof body?.variantId === "string"
+          ? body.variantId
+          : null;
     const session = await startCatalogStockCheck({
       productId: typeof body?.productId === "string" ? body.productId : null,
+      seedVariantId,
       powerIds,
-      notes: typeof body?.notes === "string" ? body.notes : null,
-      actor: actorFromSession(auth.session),
-      request: buildAuditRequestContext(req),
+      wholeProduct: body?.wholeProduct === true,
+      notes,
+      actor,
+      request,
     });
     return NextResponse.json({ session }, { status: 201 });
   } catch (error) {

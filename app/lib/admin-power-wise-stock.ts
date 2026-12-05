@@ -190,6 +190,40 @@ export async function downloadStockCheckCountExport(
   );
 }
 
+/** Zip of per-sheet Stock Check Available/Counted workbooks. */
+export async function downloadStockCheckCountExportZip(
+  sheets: Array<{ productId: string; variantId: string }>
+) {
+  const { getAccessToken } = await import("@/app/lib/client-auth");
+  const { adminAuthFetch } = await import("@/app/lib/admin-auth-fetch");
+  const { AdminApiError } = await import("@/app/lib/admin-api");
+  const token = getAccessToken();
+  if (!token) throw new AdminApiError("Not signed in.", 401);
+  const res = await adminAuthFetch("/api/admin/stock/check-export/zip", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sheets }),
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new AdminApiError(
+      typeof data.error === "string" ? data.error : "Zip download failed.",
+      res.status
+    );
+  }
+  const blob = await res.blob();
+  const disposition = res.headers.get("Content-Disposition") || "";
+  const match = /filename="([^"]+)"/i.exec(disposition);
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objectUrl;
+  a.download = match?.[1] ?? "stock-check-sheets.zip";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+}
+
 export async function downloadStockAdjustmentVariantExport(
   productId: string,
   variantId: string,

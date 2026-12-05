@@ -82,7 +82,7 @@ export default function PowerWiseVariantsPage() {
   return (
     <AdminPage
       title={productName || "Power matrices"}
-      subtitle="One row per power range + axis — same sheets as Products / Stock by Product. ADD and eye are columns inside the matrix."
+      subtitle="Pick a power range + axis sheet to check Available stock. Read-only — Threshold / Target stay in Stock Matrix."
     >
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Button asChild variant="outline" size="sm" className="h-9">
@@ -182,7 +182,7 @@ export default function PowerWiseVariantsPage() {
                       <Link
                         href={`/inventory/power-wise-stock/${productId}/${row.id}`}
                       >
-                        Open matrix
+                        Check stock
                         <ArrowRight className="size-3.5" />
                       </Link>
                     </Button>

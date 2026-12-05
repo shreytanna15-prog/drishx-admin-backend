@@ -1721,6 +1721,8 @@ model LensProductPower {
 enum CatalogStockCheckStatus {
   OPEN
   SUBMITTED
+  /// Frozen while admin applies diffs via Adjustment / Excel import.
+  RESOLVING
   VERIFIED
   CANCELLED
 }
@@ -1729,8 +1731,12 @@ enum CatalogStockCheckStatus {
 model CatalogStockCheckSession {
   id            String                  @id @default(cuid())
   publicId      String                  @unique
-  /// Optional: session scoped to one catalog parent (all current leaves).
+  /// Catalog parent. Required for new sheet-scoped freezes.
   productId     String?
+  /// Power-wise matrix sheet key (range+axis). Null on legacy product-wide sessions.
+  groupKey      String?
+  /// L2/L3 seed variant id for this sheet. Null on legacy sessions.
+  seedVariantId String?
   status        CatalogStockCheckStatus @default(OPEN)
   notes         String?
   startedById   String
@@ -1747,6 +1753,8 @@ model CatalogStockCheckSession {
 
   @@index([status, startedAt])
   @@index([productId, status])
+  @@index([productId, groupKey, status])
+  @@index([seedVariantId, status])
   @@index([startedById, startedAt])
   @@index([createdAt])
 }

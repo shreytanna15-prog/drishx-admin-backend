@@ -29,6 +29,9 @@ export async function POST(req: NextRequest) {
     const file = formData.get("file");
     const productId = String(formData.get("productId") ?? "").trim();
     const variantId = String(formData.get("variantId") ?? "").trim();
+    const freezeSessionId = String(
+      formData.get("freezeSessionId") ?? formData.get("allowFrozenSessionId") ?? ""
+    ).trim();
 
     if (!(file instanceof File)) {
       return NextResponse.json(
@@ -51,6 +54,7 @@ export async function POST(req: NextRequest) {
       buffer,
       productId,
       variantId,
+      allowFrozenSessionId: freezeSessionId || null,
       actor: actorFromSession(auth.session),
       request: buildAuditRequestContext(req),
     });

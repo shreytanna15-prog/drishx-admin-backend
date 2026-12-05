@@ -92,7 +92,7 @@ export default function PowerWiseMatrixPage() {
   return (
     <AdminPage
       title={data?.name || "Power matrix"}
-      subtitle="Read-only On-hand / Reserved / Available / Blocked — same SPH×CYL sheets and ADD columns as Products / Stock by Product."
+      subtitle="Read-only stock check: On-hand / Reserved / Available / Blocked. Export Excel or PDF; edit Threshold / Target in Stock Matrix."
     >
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Button asChild variant="outline" size="sm" className="h-9">
@@ -164,9 +164,9 @@ export default function PowerWiseMatrixPage() {
               {data.name}
             </p>
             <p className="text-xs text-(--brand-text-muted)">
-              Catalog matrix sheets for this range
+              Stock check for this range
               {data.axis != null ? ` + axis ${data.axis}` : ""}. Cells: On-hand /
-              Reserved · Available / Blocked.
+              Reserved / Available / Blocked (read-only).
             </p>
           </div>
           <PowerWiseMatrixPanel

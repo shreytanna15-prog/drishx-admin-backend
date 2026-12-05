@@ -1,9 +1,9 @@
 /**
  * Stock S2b — physical stock check sessions.
- * Freezes leaves while OPEN/SUBMITTED; Employee never sees system qty.
+ * Freezes leaves while OPEN/SUBMITTED/RESOLVING; Employee never sees system qty.
  */
 
-import { Prisma } from "@prisma/client";
+import { CatalogStockCheckStatus, Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import {
   type AuditActor,
@@ -15,8 +15,13 @@ import {
 import { createCatalogStockAdjustment } from "@/app/lib/catalog/catalog-stock-adjustment";
 import {
   canAdminVerifyStockCheck,
+  canBeginResolveStockCheck,
+  canCancelStockCheck,
+  canCompleteResolveStockCheck,
   canEmployeeEditStockCheck,
+  canVerifySameStockCheck,
   effectiveCountedQty,
+  FROZEN_STOCK_CHECK_STATUSES,
   stripSystemQtyFromCheckLine,
 } from "@/app/lib/catalog/catalog-stock-check-core";
 import { findFrozenCatalogPowerIds } from "@/app/lib/catalog/catalog-stock-freeze";
@@ -24,10 +29,24 @@ import {
   encodeStockLeafKey,
   normalizeStockPower,
 } from "@/app/lib/catalog/lens-product-stock-core";
+import {
+  getLensProduct,
+  LensProductServiceError,
+} from "@/app/lib/catalog/lens-product-service";
+import { formatPowerRangeCompact } from "@/app/lib/catalog/catalog-power-select-options";
+import {
+  powerWiseMatrixGroupKey,
+  powerWiseSheetAxis,
+  buildPowerWiseProductName,
+} from "@/app/lib/catalog/power-wise-stock-core";
 
 export {
   canAdminVerifyStockCheck,
+  canBeginResolveStockCheck,
+  canCancelStockCheck,
+  canCompleteResolveStockCheck,
   canEmployeeEditStockCheck,
+  canVerifySameStockCheck,
   effectiveCountedQty,
   stripSystemQtyFromCheckLine,
 } from "@/app/lib/catalog/catalog-stock-check-core";
@@ -175,11 +194,25 @@ function serializeLine(
   };
 }
 
+type SheetDisplayMeta = {
+  productName: string | null;
+  rangeLabel: string | null;
+  axis: number | null;
+};
+
+const EMPTY_SHEET_DISPLAY: SheetDisplayMeta = {
+  productName: null,
+  rangeLabel: null,
+  axis: null,
+};
+
 function serializeSession(
   row: {
     id: string;
     publicId: string;
     productId: string | null;
+    groupKey: string | null;
+    seedVariantId: string | null;
     status: string;
     notes: string | null;
     startedById: string;
@@ -193,12 +226,18 @@ function serializeSession(
     createdAt: Date;
     lines: Parameters<typeof serializeLine>[0][];
   },
-  opts: { includeSystemQty: boolean }
+  opts: { includeSystemQty: boolean; display?: SheetDisplayMeta }
 ) {
+  const display = opts.display ?? EMPTY_SHEET_DISPLAY;
   return {
     id: row.id,
     publicId: row.publicId,
     productId: row.productId,
+    groupKey: row.groupKey,
+    seedVariantId: row.seedVariantId,
+    productName: display.productName,
+    rangeLabel: display.rangeLabel,
+    axis: display.axis,
     status: row.status,
     notes: row.notes,
     startedById: row.startedById,
@@ -218,6 +257,133 @@ function serializeSession(
 
 export type CatalogStockCheckSessionDto = ReturnType<typeof serializeSession>;
 
+async function loadSheetProductSeed(productId: string, seedVariantId: string) {
+  let product;
+  try {
+    product = await getLensProduct(productId);
+  } catch (err) {
+    if (err instanceof LensProductServiceError) {
+      throw new CatalogStockCheckError(err.message, err.status, err.code);
+    }
+    throw err;
+  }
+
+  const seed = product.variants.find((v) => v.id === seedVariantId);
+  if (!seed) {
+    throw new CatalogStockCheckError(
+      "Variant not found on this product.",
+      404,
+      "NOT_FOUND"
+    );
+  }
+
+  const meta = {
+    productId: product.id,
+    seedVariantId: seed.id,
+    groupKey: powerWiseMatrixGroupKey(seed),
+    axis: powerWiseSheetAxis(seed),
+    rangeLabel: formatPowerRangeCompact(
+      Number(seed.sphMin),
+      Number(seed.sphMax),
+      Number(seed.cylMin),
+      Number(seed.cylMax)
+    ),
+    productName: buildPowerWiseProductName([
+      product.family.name,
+      product.base.name,
+      product.material?.name,
+      product.index?.value != null
+        ? Number(product.index.value).toFixed(2)
+        : null,
+      product.coating?.name,
+      product.color?.name,
+    ]),
+  };
+
+  return { product, seed, meta };
+}
+
+/** Human-readable sheet labels (no leaf requirement). */
+export async function resolveSheetDisplayMeta(
+  productId: string,
+  seedVariantId: string
+): Promise<{
+  productId: string;
+  seedVariantId: string;
+  groupKey: string;
+  axis: number | null;
+  rangeLabel: string;
+  productName: string;
+}> {
+  const { meta } = await loadSheetProductSeed(productId, seedVariantId);
+  return meta;
+}
+
+async function sheetDisplayForSession(
+  productId: string | null,
+  seedVariantId: string | null
+): Promise<SheetDisplayMeta> {
+  if (!productId || !seedVariantId) return EMPTY_SHEET_DISPLAY;
+  try {
+    const meta = await resolveSheetDisplayMeta(productId, seedVariantId);
+    return {
+      productName: meta.productName,
+      rangeLabel: meta.rangeLabel,
+      axis: meta.axis,
+    };
+  } catch {
+    return EMPTY_SHEET_DISPLAY;
+  }
+}
+
+async function sheetDisplayMapForSessions(
+  rows: Array<{ productId: string | null; seedVariantId: string | null }>
+): Promise<Map<string, SheetDisplayMeta>> {
+  const map = new Map<string, SheetDisplayMeta>();
+  const unique = new Map<string, { productId: string; seedVariantId: string }>();
+  for (const row of rows) {
+    if (!row.productId || !row.seedVariantId) continue;
+    const key = `${row.productId}:${row.seedVariantId}`;
+    if (!unique.has(key)) {
+      unique.set(key, {
+        productId: row.productId,
+        seedVariantId: row.seedVariantId,
+      });
+    }
+  }
+  await Promise.all(
+    [...unique.entries()].map(async ([key, pair]) => {
+      map.set(key, await sheetDisplayForSession(pair.productId, pair.seedVariantId));
+    })
+  );
+  return map;
+}
+
+async function toSessionDto(
+  row: Parameters<typeof serializeSession>[0],
+  opts: { includeSystemQty: boolean }
+): Promise<CatalogStockCheckSessionDto> {
+  const display = await sheetDisplayForSession(row.productId, row.seedVariantId);
+  return serializeSession(row, { ...opts, display });
+}
+
+async function toSessionDtos(
+  rows: Array<Parameters<typeof serializeSession>[0]>,
+  opts: { includeSystemQty: boolean }
+): Promise<CatalogStockCheckSessionDto[]> {
+  const displayMap = await sheetDisplayMapForSessions(rows);
+  return rows.map((row) => {
+    const key =
+      row.productId && row.seedVariantId
+        ? `${row.productId}:${row.seedVariantId}`
+        : "";
+    return serializeSession(row, {
+      ...opts,
+      display: key ? displayMap.get(key) : EMPTY_SHEET_DISPLAY,
+    });
+  });
+}
+
 async function loadSession(id: string) {
   const row = await prisma.catalogStockCheckSession.findUnique({
     where: { id },
@@ -234,11 +400,15 @@ export async function getCatalogStockCheckSession(
   opts: { includeSystemQty: boolean }
 ): Promise<CatalogStockCheckSessionDto> {
   const row = await loadSession(id);
-  return serializeSession(row, opts);
+  return toSessionDto(row, opts);
 }
 
 export async function listCatalogStockCheckSessions(params: {
   status?: string;
+  /** Comma-separated or array of statuses (e.g. OPEN,RESOLVING). */
+  statuses?: string[] | null;
+  activeOnly?: boolean;
+  productId?: string | null;
   page?: number;
   limit?: number;
 }): Promise<{
@@ -251,7 +421,24 @@ export async function listCatalogStockCheckSessions(params: {
   const page = Math.max(1, params.page ?? 1);
   const limit = Math.min(100, Math.max(1, params.limit ?? 20));
   const where: Prisma.CatalogStockCheckSessionWhereInput = {};
-  if (params.status) where.status = params.status as never;
+  if (params.productId?.trim()) {
+    where.productId = params.productId.trim();
+  }
+  if (params.activeOnly) {
+    where.status = {
+      in: [
+        CatalogStockCheckStatus.OPEN,
+        CatalogStockCheckStatus.SUBMITTED,
+        CatalogStockCheckStatus.RESOLVING,
+      ],
+    };
+  } else if (params.statuses?.length) {
+    where.status = {
+      in: params.statuses as CatalogStockCheckStatus[],
+    };
+  } else if (params.status) {
+    where.status = params.status as CatalogStockCheckStatus;
+  }
 
   const [total, rows] = await Promise.all([
     prisma.catalogStockCheckSession.count({ where }),
@@ -265,7 +452,7 @@ export async function listCatalogStockCheckSessions(params: {
   ]);
 
   return {
-    items: rows.map((r) => serializeSession(r, { includeSystemQty: true })),
+    items: await toSessionDtos(rows, { includeSystemQty: true }),
     page,
     limit,
     hasMore: page * limit < total,
@@ -273,9 +460,51 @@ export async function listCatalogStockCheckSessions(params: {
   };
 }
 
+/** Resolve leaf power ids for one L2 matrix sheet (product + seed variant). */
+export async function resolveSheetPowerIds(
+  productId: string,
+  seedVariantId: string
+): Promise<{
+  productId: string;
+  seedVariantId: string;
+  groupKey: string;
+  axis: number | null;
+  rangeLabel: string;
+  productName: string;
+  powerIds: string[];
+}> {
+  const { product, meta } = await loadSheetProductSeed(productId, seedVariantId);
+
+  const sheetVariants = product.variants.filter(
+    (v) => powerWiseMatrixGroupKey(v) === meta.groupKey
+  );
+  const sheetVariantIds = sheetVariants.map((v) => v.id);
+  const powerRows = await prisma.lensProductPower.findMany({
+    where: { lensProductVariantId: { in: sheetVariantIds } },
+    select: { id: true },
+  });
+
+  if (powerRows.length === 0) {
+    throw new CatalogStockCheckError(
+      "This sheet has no stock leaves yet (save thresholds first).",
+      400,
+      "NO_LEAVES"
+    );
+  }
+
+  return {
+    ...meta,
+    powerIds: powerRows.map((p) => p.id),
+  };
+}
+
 export async function startCatalogStockCheck(input: {
   productId?: string | null;
+  /** When set with productId, freezes only that matrix sheet (preferred). */
+  seedVariantId?: string | null;
   powerIds?: string[] | null;
+  /** When true with productId only, freeze all product leaves (legacy). */
+  wholeProduct?: boolean;
   notes?: string | null;
   actor: AuditActor;
   request?: AuditRequestContext | null;
@@ -288,9 +517,18 @@ export async function startCatalogStockCheck(input: {
   let powerIds = (input.powerIds ?? [])
     .map((id) => String(id).trim())
     .filter(Boolean);
+  let productId = input.productId?.trim() || null;
+  let groupKey: string | null = null;
+  let seedVariantId: string | null = input.seedVariantId?.trim() || null;
 
-  if (input.productId?.trim()) {
-    const productId = input.productId.trim();
+  if (productId && seedVariantId) {
+    const sheet = await resolveSheetPowerIds(productId, seedVariantId);
+    powerIds = sheet.powerIds;
+    productId = sheet.productId;
+    groupKey = sheet.groupKey;
+    seedVariantId = sheet.seedVariantId;
+  } else if (productId && (input.wholeProduct || !seedVariantId)) {
+    // Legacy: product-wide freeze when no sheet seed is provided.
     const product = await prisma.lensProduct.findUnique({
       where: { id: productId },
       select: { id: true },
@@ -308,7 +546,7 @@ export async function startCatalogStockCheck(input: {
   powerIds = [...new Set(powerIds)];
   if (powerIds.length === 0) {
     throw new CatalogStockCheckError(
-      "Select at least one stock leaf, or a product that already has leaves (save thresholds first).",
+      "Select at least one stock leaf, or a product sheet that already has leaves (save thresholds first).",
       400,
       "NO_LEAVES"
     );
@@ -341,7 +579,9 @@ export async function startCatalogStockCheck(input: {
     const created = await tx.catalogStockCheckSession.create({
       data: {
         publicId,
-        productId: input.productId?.trim() || null,
+        productId,
+        groupKey,
+        seedVariantId,
         status: "OPEN",
         notes: input.notes?.trim() || null,
         startedById: actorUserId,
@@ -365,6 +605,8 @@ export async function startCatalogStockCheck(input: {
       context: {
         publicId: created.publicId,
         productId: created.productId,
+        groupKey: created.groupKey,
+        seedVariantId: created.seedVariantId,
         lineCount: created.lines.length,
       },
       activityMessage: `Stock check ${created.publicId} started (${created.lines.length} leaves frozen)`,
@@ -373,7 +615,192 @@ export async function startCatalogStockCheck(input: {
     return created;
   });
 
-  return serializeSession(session, { includeSystemQty: true });
+  return toSessionDto(session, { includeSystemQty: true });
+}
+
+export type BatchFreezeSheetResult = {
+  productId: string;
+  variantId: string;
+  ok: boolean;
+  session?: CatalogStockCheckSessionDto;
+  error?: string;
+  code?: string;
+};
+
+/** Freeze multiple L2 sheets; partial success returns per-sheet results. */
+export async function batchStartCatalogStockCheckSheets(input: {
+  sheets: Array<{ productId: string; variantId: string }>;
+  notes?: string | null;
+  actor: AuditActor;
+  request?: AuditRequestContext | null;
+}): Promise<{ results: BatchFreezeSheetResult[]; frozen: number; failed: number }> {
+  const results: BatchFreezeSheetResult[] = [];
+  let frozen = 0;
+  let failed = 0;
+  for (const sheet of input.sheets) {
+    try {
+      const session = await startCatalogStockCheck({
+        productId: sheet.productId,
+        seedVariantId: sheet.variantId,
+        notes: input.notes ?? "Freeze cart",
+        actor: input.actor,
+        request: input.request,
+      });
+      results.push({
+        productId: sheet.productId,
+        variantId: sheet.variantId,
+        ok: true,
+        session,
+      });
+      frozen += 1;
+    } catch (err) {
+      failed += 1;
+      results.push({
+        productId: sheet.productId,
+        variantId: sheet.variantId,
+        ok: false,
+        error:
+          err instanceof CatalogStockCheckError
+            ? err.message
+            : "Failed to freeze sheet.",
+        code: err instanceof CatalogStockCheckError ? err.code : "FREEZE_FAILED",
+      });
+    }
+  }
+  return { results, frozen, failed };
+}
+
+export async function beginResolveCatalogStockCheck(input: {
+  sessionId: string;
+  actor: AuditActor;
+  request?: AuditRequestContext | null;
+}): Promise<CatalogStockCheckSessionDto> {
+  const actorUserId = input.actor.actorUserId;
+  if (!actorUserId) {
+    throw new CatalogStockCheckError("Actor required.", 400, "ACTOR_REQUIRED");
+  }
+  const session = await loadSession(input.sessionId);
+  if (!canBeginResolveStockCheck(session.status)) {
+    throw new CatalogStockCheckError(
+      `Only OPEN sessions can begin resolve (current: ${session.status}).`,
+      409,
+      "STATUS_LOCKED"
+    );
+  }
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.catalogStockCheckSession.update({
+      where: { id: session.id },
+      data: { status: "RESOLVING" },
+      include: sessionInclude,
+    });
+    await recordAuditEvent(tx, {
+      action: AuditAction.STOCK_CHECK_STARTED,
+      module: AuditModule.INVENTORY,
+      entityType: "CatalogStockCheckSession",
+      entityId: row.id,
+      actor: input.actor,
+      request: input.request ?? null,
+      context: { publicId: row.publicId, status: "RESOLVING" },
+      activityMessage: `Stock check ${row.publicId} entered RESOLVING`,
+    });
+    return row;
+  });
+
+  return toSessionDto(updated, { includeSystemQty: true });
+}
+
+export async function completeResolveCatalogStockCheck(input: {
+  sessionId: string;
+  actor: AuditActor;
+  request?: AuditRequestContext | null;
+}): Promise<CatalogStockCheckSessionDto> {
+  const actorUserId = input.actor.actorUserId;
+  if (!actorUserId) {
+    throw new CatalogStockCheckError("Actor required.", 400, "ACTOR_REQUIRED");
+  }
+  const session = await loadSession(input.sessionId);
+  if (!canCompleteResolveStockCheck(session.status)) {
+    throw new CatalogStockCheckError(
+      `Only RESOLVING sessions can be completed (current: ${session.status}).`,
+      409,
+      "STATUS_LOCKED"
+    );
+  }
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.catalogStockCheckSession.update({
+      where: { id: session.id },
+      data: {
+        status: "VERIFIED",
+        verifiedById: actorUserId,
+        verifiedAt: new Date(),
+        submittedById: session.submittedById ?? actorUserId,
+        submittedAt: session.submittedAt ?? new Date(),
+      },
+      include: sessionInclude,
+    });
+    await recordAuditEvent(tx, {
+      action: AuditAction.STOCK_CHECK_VERIFIED,
+      module: AuditModule.INVENTORY,
+      entityType: "CatalogStockCheckSession",
+      entityId: row.id,
+      actor: input.actor,
+      request: input.request ?? null,
+      context: { publicId: row.publicId, mode: "complete_resolve" },
+      activityMessage: `Stock check ${row.publicId} completed — freeze lifted`,
+    });
+    return row;
+  });
+
+  return toSessionDto(updated, { includeSystemQty: true });
+}
+
+/** Mark OPEN session verified with no stock adjustments (count matches). */
+export async function verifySameCatalogStockCheck(input: {
+  sessionId: string;
+  actor: AuditActor;
+  request?: AuditRequestContext | null;
+}): Promise<CatalogStockCheckSessionDto> {
+  const actorUserId = input.actor.actorUserId;
+  if (!actorUserId) {
+    throw new CatalogStockCheckError("Actor required.", 400, "ACTOR_REQUIRED");
+  }
+  const session = await loadSession(input.sessionId);
+  if (!canVerifySameStockCheck(session.status)) {
+    throw new CatalogStockCheckError(
+      `Only OPEN sessions can verify-same (current: ${session.status}).`,
+      409,
+      "STATUS_LOCKED"
+    );
+  }
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.catalogStockCheckSession.update({
+      where: { id: session.id },
+      data: {
+        status: "VERIFIED",
+        verifiedById: actorUserId,
+        verifiedAt: new Date(),
+        submittedById: session.submittedById ?? actorUserId,
+        submittedAt: session.submittedAt ?? new Date(),
+      },
+      include: sessionInclude,
+    });
+    await recordAuditEvent(tx, {
+      action: AuditAction.STOCK_CHECK_VERIFIED,
+      module: AuditModule.INVENTORY,
+      entityType: "CatalogStockCheckSession",
+      entityId: row.id,
+      actor: input.actor,
+      request: input.request ?? null,
+      context: { publicId: row.publicId, mode: "verify_same" },
+      activityMessage: `Stock check ${row.publicId} verified same — freeze lifted`,
+    });
+    return row;
+  });
+
+  return toSessionDto(updated, { includeSystemQty: true });
 }
 
 export async function saveCatalogStockCheckCounts(input: {
@@ -497,7 +924,7 @@ export async function submitCatalogStockCheck(input: {
     return row;
   });
 
-  return serializeSession(updated, { includeSystemQty: true });
+  return toSessionDto(updated, { includeSystemQty: true });
 }
 
 export async function cancelCatalogStockCheck(input: {
@@ -511,7 +938,7 @@ export async function cancelCatalogStockCheck(input: {
   }
 
   const session = await loadSession(input.sessionId);
-  if (session.status === "VERIFIED" || session.status === "CANCELLED") {
+  if (!canCancelStockCheck(session.status)) {
     throw new CatalogStockCheckError(
       `Session is already ${session.status}.`,
       409,
@@ -542,7 +969,7 @@ export async function cancelCatalogStockCheck(input: {
     return row;
   });
 
-  return serializeSession(updated, { includeSystemQty: true });
+  return toSessionDto(updated, { includeSystemQty: true });
 }
 
 export async function verifyCatalogStockCheck(input: {
@@ -611,6 +1038,7 @@ export async function verifyCatalogStockCheck(input: {
         actor: input.actor,
         request: input.request,
         allowFrozenSessionId: fresh.id,
+        forVerify: true,
         client: tx,
       });
 

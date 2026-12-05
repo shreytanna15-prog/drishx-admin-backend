@@ -38,7 +38,9 @@ export default function StockCheckMatrixPage() {
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState<"xlsx" | "pdf" | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
-  const [frozenSessions, setFrozenSessions] = useState<CatalogStockCheckSession[]>([]);
+  const [sheetSession, setSheetSession] =
+    useState<CatalogStockCheckSession | null>(null);
+  const [cancelBusy, setCancelBusy] = useState(false);
 
   const load = useCallback(async () => {
     if (!productId || !variantId) return;
@@ -59,16 +61,33 @@ export default function StockCheckMatrixPage() {
     }
   }, [productId, variantId]);
 
+  const loadSheetSession = useCallback(async () => {
+    if (!productId || !variantId) return;
+    try {
+      const res = await fetchCatalogStockCheckSessions({
+        activeOnly: true,
+        limit: 100,
+      });
+      const match =
+        res.items.find(
+          (s) =>
+            s.productId === productId &&
+            (s.seedVariantId === variantId ||
+              (data?.groupKey != null && s.groupKey === data.groupKey))
+        ) ?? null;
+      setSheetSession(match);
+    } catch {
+      setSheetSession(null);
+    }
+  }, [productId, variantId, data?.groupKey]);
+
   useEffect(() => {
     void load();
   }, [load]);
 
   useEffect(() => {
-    if (!productId) return;
-    fetchCatalogStockCheckSessions({ status: "OPEN", limit: 100 })
-      .then((res) => setFrozenSessions(res.items.filter((s) => s.productId === productId)))
-      .catch(() => {});
-  }, [productId]);
+    void loadSheetSession();
+  }, [loadSheetSession]);
 
   async function onExport(format: "xlsx" | "pdf") {
     if (!productId || !variantId) return;
@@ -128,10 +147,10 @@ export default function StockCheckMatrixPage() {
         {meta ? (
           <span className="text-xs text-(--brand-text-muted)">{meta}</span>
         ) : null}
-        {frozenSessions.length > 0 ? (
-          <span className="ml-2 flex items-center gap-1 rounded bg-sky-100 text-sky-900 px-2 py-0.5 text-xs font-medium">
-            Frozen
-          </span>
+        {sheetSession ? (
+          <Badge className="bg-(--brand-primary)/15 text-(--brand-primary)">
+            {sheetSession.status} · {sheetSession.publicId}
+          </Badge>
         ) : null}
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <Button
@@ -158,25 +177,35 @@ export default function StockCheckMatrixPage() {
             variant="outline"
             size="sm"
             className="h-9"
-            onClick={() => void load()}
+            onClick={() => {
+              void load();
+              void loadSheetSession();
+            }}
             disabled={loading}
           >
             <RefreshCw className="size-4" />
             Refresh
           </Button>
-          {frozenSessions.length > 0 ? (
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-9"
-              onClick={() => {
-                if (frozenSessions[0]) cancelCatalogStockCheckRequest(frozenSessions[0].id);
-                void load();
-              }}
-              disabled={loading}
-            >
-              Unfreeze
-            </Button>
+          {sheetSession ? (
+            <>
+              <Button asChild variant="outline" size="sm" className="h-9">
+                <Link href="/inventory/stock-checks/freeze-cart">Freeze cart</Link>
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-9"
+                disabled={cancelBusy}
+                onClick={() => {
+                  setCancelBusy(true);
+                  void cancelCatalogStockCheckRequest(sheetSession.id)
+                    .then(() => loadSheetSession())
+                    .finally(() => setCancelBusy(false));
+                }}
+              >
+                {cancelBusy ? "Cancelling…" : "Cancel freeze"}
+              </Button>
+            </>
           ) : null}
         </div>
       </div>

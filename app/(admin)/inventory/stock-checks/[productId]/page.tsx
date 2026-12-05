@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowLeft, ArrowRight, RefreshCw, Search } from "lucide-react";
+import { ArrowLeft, ArrowRight, RefreshCw, Search, Snowflake } from "lucide-react";
 import { AdminPage } from "@/components/admin-shell";
 import { TableSkeleton } from "@/components/admin-skeletons";
 import { Badge } from "@/components/ui/badge";
@@ -20,13 +20,18 @@ import {
 import { AdminApiError } from "@/app/lib/admin-api";
 import {
   fetchCatalogStockCheckSessions,
-  startCatalogStockCheckRequest,
   type CatalogStockCheckSession,
 } from "@/app/lib/admin-stock";
 import {
   fetchPowerWiseVariants,
   type PowerWiseVariantRow,
 } from "@/app/lib/admin-power-wise-stock";
+import {
+  addToFreezeCart,
+  FREEZE_CART_EVENT,
+  isInFreezeCart,
+  removeFromFreezeCart,
+} from "@/app/lib/freeze-cart-storage";
 
 function formatAdditions(adds: number[]) {
   if (adds.length === 0) return "—";
@@ -36,6 +41,18 @@ function formatAdditions(adds: number[]) {
 function formatEyes(eyes: string[]) {
   if (eyes.length === 0) return "—";
   return eyes.join(", ");
+}
+
+function sheetFrozen(
+  sessions: CatalogStockCheckSession[],
+  productId: string,
+  row: PowerWiseVariantRow
+) {
+  return sessions.find(
+    (s) =>
+      s.productId === productId &&
+      (s.seedVariantId === row.id || s.groupKey === row.groupKey)
+  );
 }
 
 export default function StockChecksVariantsPage() {
@@ -52,38 +69,24 @@ export default function StockChecksVariantsPage() {
   const [q, setQ] = useState("");
   const [axisFilter, setAxisFilter] = useState("");
   const [includeInactive, setIncludeInactive] = useState(false);
+  const [cartTick, setCartTick] = useState(0);
+  const [activeSessions, setActiveSessions] = useState<
+    CatalogStockCheckSession[]
+  >([]);
 
-  // Freeze-batch selection state (P0: UI only, API wired in P3)
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [frozenSessions, setFrozenSessions] = useState<CatalogStockCheckSession[]>([]);
-  const [freezeBusy, setFreezeBusy] = useState(false);
-
-  const loadFrozenSessions = useCallback(async () => {
+  const loadActive = useCallback(async () => {
     try {
-      const res = await fetchCatalogStockCheckSessions({ status: "OPEN", limit: 50 });
-      setFrozenSessions(res.items.filter((s) => s.productId === productId));
+      const res = await fetchCatalogStockCheckSessions({
+        activeOnly: true,
+        limit: 100,
+      });
+      setActiveSessions(
+        res.items.filter((s) => s.productId === productId)
+      );
     } catch {
       // Non-critical
     }
   }, [productId]);
-
-  useEffect(() => {
-    void loadFrozenSessions();
-  }, [loadFrozenSessions]);
-
-  const handleFreezeSelected = useCallback(async () => {
-    if (selectedIds.size === 0) return;
-    setFreezeBusy(true);
-    try {
-      await startCatalogStockCheckRequest({ productId, notes: "Freeze batch from Stock Checks" });
-      setSelectedIds(new Set());
-      await loadFrozenSessions();
-    } catch {
-      // Error handled by UI
-    } finally {
-      setFreezeBusy(false);
-    }
-  }, [selectedIds, productId, loadFrozenSessions]);
 
   const load = useCallback(async () => {
     if (!productId) return;
@@ -114,65 +117,35 @@ export default function StockChecksVariantsPage() {
 
   useEffect(() => {
     void load();
-  }, [load]);
+    void loadActive();
+  }, [load, loadActive]);
 
-  const toggleSelect = useCallback((id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  useEffect(() => {
+    const bump = () => setCartTick((n) => n + 1);
+    window.addEventListener(FREEZE_CART_EVENT, bump);
+    window.addEventListener("storage", bump);
+    return () => {
+      window.removeEventListener(FREEZE_CART_EVENT, bump);
+      window.removeEventListener("storage", bump);
+    };
   }, []);
-
-  const toggleSelectAll = useCallback(() => {
-    if (selectedIds.size === variants.length) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(variants.map((v) => v.id)));
-    }
-  }, [variants, selectedIds.size]);
 
   return (
     <AdminPage
       title={productName || "Check matrix"}
-      subtitle="One row per power range + axis. Select sheets to freeze, or open one for download."
+      subtitle="One row per power range + axis. Add sheets to the freeze cart, or open one for download."
     >
-      {/* Freeze toolbar */}
-      <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-(--brand-card-border) bg-(--brand-card) px-4 py-3">
-        <span className="text-xs font-semibold text-(--brand-text-muted)">
-          Freeze batch:
-        </span>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-8"
-          disabled={selectedIds.size === 0 || freezeBusy}
-          onClick={() => void handleFreezeSelected()}
-        >
-          {freezeBusy ? "Freezing…" : `Freeze selected (${selectedIds.size})`}
-        </Button>
-        {frozenSessions.length > 0 ? (
-          <span className="text-xs text-(--brand-text-muted)">
-            {frozenSessions.length} frozen batch{frozenSessions.length === 1 ? "" : "es"}
-          </span>
-        ) : null}
-        {selectedIds.size > 0 ? (
-          <button
-            type="button"
-            onClick={() => setSelectedIds(new Set())}
-            className="ml-auto text-xs text-(--brand-text-muted) underline"
-          >
-            Clear selection
-          </button>
-        ) : null}
-      </div>
-
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Button asChild variant="outline" size="sm" className="h-9">
           <Link href="/inventory/stock-checks">
             <ArrowLeft className="size-4" />
             Products
+          </Link>
+        </Button>
+        <Button asChild variant="outline" size="sm" className="h-9">
+          <Link href="/inventory/stock-checks/freeze-cart">
+            <Snowflake className="size-4" />
+            Freeze cart
           </Link>
         </Button>
         {familyCode ? (
@@ -224,14 +197,6 @@ export default function StockChecksVariantsPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="w-10">
-                  <input
-                    type="checkbox"
-                    checked={selectedIds.size === variants.length && variants.length > 0}
-                    onChange={toggleSelectAll}
-                    aria-label="Select all sheets"
-                  />
-                </TableHead>
                 <TableHead>Power range</TableHead>
                 <TableHead>Axis</TableHead>
                 <TableHead>ADD columns</TableHead>
@@ -243,52 +208,93 @@ export default function StockChecksVariantsPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {variants.map((row) => (
-                <TableRow key={row.groupKey}>
-                  <TableCell>
-                    <input
-                      type="checkbox"
-                      checked={selectedIds.has(row.id)}
-                      onChange={() => toggleSelect(row.id)}
-                      aria-label={`Select ${row.rangeLabel}`}
-                    />
-                  </TableCell>
-                  <TableCell className="font-medium">
-                    <div className="flex items-center gap-2">
-                      {row.rangeLabel}
-                      {!row.isActive ? (
-                        <Badge variant="outline" className="text-[10px]">
-                          Inactive
-                        </Badge>
-                      ) : null}
-                    </div>
-                  </TableCell>
-                  <TableCell>{row.axis ?? "—"}</TableCell>
-                  <TableCell className="text-(--brand-text-muted)">
-                    {formatAdditions(row.additions)}
-                  </TableCell>
-                  <TableCell className="text-(--brand-text-muted)">
-                    {formatEyes(row.eyes)}
-                  </TableCell>
-                  <TableCell>{row.variantCount}</TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {row.totalOnHand}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums text-emerald-700 dark:text-emerald-400">
-                    {row.totalAvailable}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <Button asChild size="sm" variant="outline">
-                      <Link
-                        href={`/inventory/stock-checks/${productId}/${row.id}`}
-                      >
-                        Open matrix
-                        <ArrowRight className="size-3.5" />
-                      </Link>
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
+              {variants.map((row) => {
+                void cartTick;
+                const frozen = sheetFrozen(activeSessions, productId, row);
+                const inCart = isInFreezeCart(productId, row.id);
+                return (
+                  <TableRow key={row.groupKey}>
+                    <TableCell className="font-medium">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {row.rangeLabel}
+                        {!row.isActive ? (
+                          <Badge variant="outline" className="text-[10px]">
+                            Inactive
+                          </Badge>
+                        ) : null}
+                        {frozen ? (
+                          <Badge className="bg-(--brand-primary)/15 text-(--brand-primary) text-[10px]">
+                            {frozen.status}
+                          </Badge>
+                        ) : null}
+                      </div>
+                    </TableCell>
+                    <TableCell>{row.axis ?? "—"}</TableCell>
+                    <TableCell className="text-(--brand-text-muted)">
+                      {formatAdditions(row.additions)}
+                    </TableCell>
+                    <TableCell className="text-(--brand-text-muted)">
+                      {formatEyes(row.eyes)}
+                    </TableCell>
+                    <TableCell>{row.variantCount}</TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {row.totalOnHand}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums text-emerald-700 dark:text-emerald-400">
+                      {row.totalAvailable}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <div className="inline-flex items-center gap-2">
+                        {frozen ? (
+                          <Button asChild size="sm" variant="outline">
+                            <Link href="/inventory/stock-checks/freeze-cart">
+                              View freeze
+                            </Link>
+                          </Button>
+                        ) : inCart ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              removeFromFreezeCart(productId, row.id);
+                              setCartTick((n) => n + 1);
+                            }}
+                          >
+                            Remove from cart
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              addToFreezeCart({
+                                productId,
+                                variantId: row.id,
+                                groupKey: row.groupKey,
+                                rangeLabel: row.rangeLabel,
+                                axis: row.axis,
+                                productName: productName || row.name,
+                              });
+                              setCartTick((n) => n + 1);
+                            }}
+                          >
+                            <Snowflake className="size-3.5" />
+                            Add to cart
+                          </Button>
+                        )}
+                        <Button asChild size="sm" variant="outline">
+                          <Link
+                            href={`/inventory/stock-checks/${productId}/${row.id}`}
+                          >
+                            Open matrix
+                            <ArrowRight className="size-3.5" />
+                          </Link>
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         </div>

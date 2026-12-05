@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, ArrowRight, RefreshCw, Search } from "lucide-react";
+import { AlertTriangle, ArrowRight, RefreshCw, Search, Snowflake } from "lucide-react";
 import { AdminPage } from "@/components/admin-shell";
 import { AdminSelect } from "@/components/admin-select";
 import { CardGridSkeleton } from "@/components/admin-skeletons";
@@ -18,12 +18,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { AdminApiError } from "@/app/lib/admin-api";
-import {
-  fetchCatalogStockCheckSessions,
-  startCatalogStockCheckRequest,
-  cancelCatalogStockCheckRequest,
-  type CatalogStockCheckSession,
-} from "@/app/lib/admin-stock";
 import {
   fetchLensAttributes,
   type LensAttribute,
@@ -84,25 +78,6 @@ export default function StockChecksPage() {
   const [diameterId, setDiameterId] = useState("");
   const [progressiveTypeId, setProgressiveTypeId] = useState("");
   const [shortageOnly, setShortageOnly] = useState(false);
-
-  // Freeze-batch selection state (P0: UI only, API wired in P3)
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [frozenSessions, setFrozenSessions] = useState<CatalogStockCheckSession[]>([]);
-  const [freezeBusy, setFreezeBusy] = useState(false);
-  const [freezeError, setFreezeError] = useState<string | null>(null);
-
-  const loadFrozenSessions = useCallback(async () => {
-    try {
-      const res = await fetchCatalogStockCheckSessions({ status: "OPEN", limit: 50 });
-      setFrozenSessions(res.items);
-    } catch {
-      // Non-critical
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadFrozenSessions();
-  }, [loadFrozenSessions]);
 
   const loadAttrs = useCallback(async () => {
     const types = [
@@ -188,123 +163,11 @@ export default function StockChecksPage() {
     return family?.supportsProgressiveType !== false;
   }, [attrs.family, familyId]);
 
-  const handleFreezeSelected = useCallback(async () => {
-    if (selectedIds.size === 0) return;
-    setFreezeBusy(true);
-    setFreezeError(null);
-    try {
-      const ids = Array.from(selectedIds);
-      await Promise.all(
-        ids.map((productId) =>
-          startCatalogStockCheckRequest({ productId, notes: "Freeze batch from Stock Checks" })
-        )
-      );
-      setSelectedIds(new Set());
-      await loadFrozenSessions();
-      await load();
-    } catch (err) {
-      setFreezeError(
-        err instanceof AdminApiError ? err.message : "Failed to freeze selected products."
-      );
-    } finally {
-      setFreezeBusy(false);
-    }
-  }, [selectedIds, load, loadFrozenSessions]);
-
-  const handleUnfreeze = useCallback(
-    async (sessionId: string) => {
-      try {
-        await cancelCatalogStockCheckRequest(sessionId);
-        await loadFrozenSessions();
-      } catch (err) {
-        setFreezeError(
-          err instanceof AdminApiError ? err.message : "Failed to unfreeze."
-        );
-      }
-    },
-    [loadFrozenSessions]
-  );
-
-  const frozenProductIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const s of frozenSessions) {
-      if (s.productId) ids.add(s.productId);
-    }
-    return ids;
-  }, [frozenSessions]);
-  const toggleSelect = useCallback((productId: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(productId)) next.delete(productId);
-      else next.add(productId);
-      return next;
-    });
-  }, []);
-
-  const toggleSelectAll = useCallback(() => {
-    if (selectedIds.size === products.length) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(products.map((p) => p.productId)));
-    }
-  }, [products, selectedIds.size]);
-
   return (
     <AdminPage
       title="Stock Checks"
-      subtitle="Physical count — freeze ranges, download Excel, count offline. Find a product → pick a variant → freeze & download."
+      subtitle="Physical count — add matrix sheets to the freeze cart, freeze on the server, then verify or adjust. Find a product → pick sheets → Freeze cart."
     >
-      {/* Freeze-batch toolbar */}
-      <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-(--brand-card-border) bg-(--brand-card) px-4 py-3">
-        <span className="text-xs font-semibold text-(--brand-text-muted)">
-          Freeze batch:
-        </span>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-8"
-          disabled={selectedIds.size === 0 || freezeBusy}
-          onClick={() => void handleFreezeSelected()}
-        >
-          {freezeBusy ? "Freezing…" : `Freeze selected (${selectedIds.size})`}
-        </Button>
-        {frozenSessions.length > 0 ? (
-          <details className="relative">
-            <summary className="cursor-pointer rounded-md border border-(--brand-card-border) bg-(--brand-card) px-3 py-1.5 text-xs font-medium text-(--brand-text)">
-              Frozen batches ({frozenSessions.length})
-            </summary>
-            <div className="absolute z-10 mt-1 w-64 rounded-lg border border-(--brand-card-border) bg-(--brand-card) p-2 shadow-lg">
-              {frozenSessions.map((s) => (
-                <div
-                  key={s.id}
-                  className="flex items-center justify-between gap-2 rounded px-2 py-1.5 text-xs hover:bg-(--brand-primary)/5"
-                >
-                  <div>
-                    <span className="font-mono font-semibold">{s.publicId}</span>
-                    <span className="ml-2 text-(--brand-text-muted)">
-                      {s.lineCount} leaves
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleUnfreeze(s.id)}
-                    className="text-red-600 underline"
-                  >
-                    Unfreeze
-                  </button>
-                </div>
-              ))}
-            </div>
-          </details>
-        ) : (
-          <span className="text-xs text-(--brand-text-muted)">No frozen batches</span>
-        )}
-        {freezeError ? (
-          <span className="text-xs text-red-600">{freezeError}</span>
-        ) : null}
-      </div>
-
-      {/* Filter card */}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="relative min-w-55 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-(--brand-text-muted)" />
@@ -315,6 +178,12 @@ export default function StockChecksPage() {
             onChange={(e) => setQ(e.target.value)}
           />
         </div>
+        <Button asChild variant="outline" size="sm" className="h-9">
+          <Link href="/inventory/stock-checks/freeze-cart">
+            <Snowflake className="size-4" />
+            Freeze cart
+          </Link>
+        </Button>
         <Button variant="outline" size="sm" className="h-9" onClick={() => void load()}>
           <RefreshCw className="size-4" />
           Refresh
@@ -400,14 +269,6 @@ export default function StockChecksPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="w-10">
-                  <input
-                    type="checkbox"
-                    checked={selectedIds.size === products.length && products.length > 0}
-                    onChange={toggleSelectAll}
-                    aria-label="Select all products"
-                  />
-                </TableHead>
                 <TableHead>Product</TableHead>
                 <TableHead>Family</TableHead>
                 <TableHead className="text-right">Sheets</TableHead>
@@ -435,14 +296,6 @@ export default function StockChecksPage() {
                 return (
                   <TableRow key={card.productId}>
                     <TableCell>
-                      <input
-                        type="checkbox"
-                        checked={selectedIds.has(card.productId)}
-                        onChange={() => toggleSelect(card.productId)}
-                        aria-label={`Select ${card.name}`}
-                      />
-                    </TableCell>
-                    <TableCell>
                       <Link
                         href={`/inventory/stock-checks/${card.productId}`}
                         className="font-medium text-(--brand-text) hover:underline"
@@ -452,11 +305,6 @@ export default function StockChecksPage() {
                       <div className="text-xs text-(--brand-text-muted)">
                         {[card.familyName, attrsLine].filter(Boolean).join(" · ")}
                       </div>
-                      {frozenProductIds.has(card.productId) ? (
-                        <Badge className="mt-1 bg-sky-100 text-sky-900 text-[10px]">
-                          Frozen
-                        </Badge>
-                      ) : null}
                     </TableCell>
                     <TableCell>
                       <Badge variant="outline" className="text-[11px]">

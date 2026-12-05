@@ -131,14 +131,17 @@ export default function StockOverviewProductMatrixPage() {
 
   if (error || !product) {
     return (
-      <AdminPage title="Stock Matrix" subtitle="Stock Overview">
+      <AdminPage
+        title="Stock Matrix"
+        subtitle="Update Threshold and Target for this product."
+      >
         <div className="mb-4 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200">
           {error || "Product not found."}
         </div>
         <Button asChild variant="outline" size="sm">
           <Link href="/inventory/stock-matrix">
             <ArrowLeft className="size-4" />
-            Back to Stock Overview
+            Back to Stock Matrix
           </Link>
         </Button>
       </AdminPage>
@@ -161,7 +164,7 @@ export default function StockOverviewProductMatrixPage() {
   return (
     <AdminPage
       title="Stock Matrix"
-      subtitle="Live 2D stock matrix — edit Threshold / Target in bulk or pick shortages into Procurement Cart."
+      subtitle="Edit Threshold and Target per cell (Current is read-only). Bulk-select shortages into Procurement Cart."
     >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0 flex-1">
@@ -173,7 +176,7 @@ export default function StockOverviewProductMatrixPage() {
           <Button asChild variant="outline" size="sm" className="h-9">
             <Link href="/inventory/stock-matrix">
               <ArrowLeft className="size-4" />
-              Stock Overview
+              Stock Matrix
             </Link>
           </Button>
           <Button asChild variant="outline" size="sm" className="h-9">

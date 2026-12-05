@@ -2,7 +2,33 @@
  * Client-safe stock-check helpers (no Prisma).
  */
 
-export const ACTIVE_STOCK_CHECK_STATUSES = ["OPEN", "SUBMITTED"] as const;
+export const ACTIVE_STOCK_CHECK_STATUSES = [
+  "OPEN",
+  "SUBMITTED",
+  "RESOLVING",
+] as const;
+
+/** Sessions that block stock mutations (same as freeze helpers). */
+export const FROZEN_STOCK_CHECK_STATUSES = ACTIVE_STOCK_CHECK_STATUSES;
+
+export function canBeginResolveStockCheck(status: string): boolean {
+  return status === "OPEN";
+}
+
+export function canCompleteResolveStockCheck(status: string): boolean {
+  return status === "RESOLVING";
+}
+
+export function canCancelStockCheck(status: string): boolean {
+  return (
+    status === "OPEN" || status === "SUBMITTED" || status === "RESOLVING"
+  );
+}
+
+/** Verify-same (no qty change) from OPEN only in the cart redesign. */
+export function canVerifySameStockCheck(status: string): boolean {
+  return status === "OPEN";
+}
 
 export function stripSystemQtyFromCheckLine<T extends Record<string, unknown>>(
   line: T
