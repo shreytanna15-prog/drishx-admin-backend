@@ -1,12 +1,16 @@
 /**
  * Stock S2b — freeze helpers.
- * A leaf is frozen while it appears on any OPEN or SUBMITTED stock-check session.
+ * A leaf is frozen while it appears on any OPEN, SUBMITTED, or RESOLVING session.
  */
 
-import { Prisma } from "@prisma/client";
+import { CatalogStockCheckStatus, Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 
-const ACTIVE_CHECK_STATUSES = ["OPEN", "SUBMITTED"] as const;
+const ACTIVE_CHECK_STATUSES = [
+  CatalogStockCheckStatus.OPEN,
+  CatalogStockCheckStatus.SUBMITTED,
+  CatalogStockCheckStatus.RESOLVING,
+] as const;
 
 export class CatalogStockFreezeError extends Error {
   status: number;

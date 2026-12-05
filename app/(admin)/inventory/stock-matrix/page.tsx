@@ -61,8 +61,8 @@ export default function CatalogStockOverviewPage() {
 
   return (
     <AdminPage
-      title="Stock by Product"
-      subtitle="Select any catalog product to open its live 2D Excel power matrix."
+      title="Stock Matrix"
+      subtitle="Update Threshold and Target per power cell. Current qty is read-only; use shortages for procurement."
     >
       <div className="mb-3 flex flex-wrap items-center gap-2 lg:flex-nowrap">
         <div className="relative w-full lg:w-1/2 lg:shrink-0">
@@ -101,7 +101,10 @@ export default function CatalogStockOverviewPage() {
         </div>
       </div>
 
-      <div className="mb-5 flex items-center justify-end">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+        <Badge className="h-9 gap-1.5 rounded-md bg-(--brand-primary)/15 px-3 text-xs font-semibold text-(--brand-primary) hover:bg-(--brand-primary)/15">
+          For Threshold & Target updates
+        </Badge>
         <label className="flex h-9 items-center gap-2 rounded-md border border-(--brand-card-border) bg-(--brand-card) px-3 text-xs font-medium whitespace-nowrap text-(--brand-text)">
           <input
             type="checkbox"
@@ -204,7 +207,7 @@ export default function CatalogStockOverviewPage() {
                     {card.openPoCount > 0 ? ` · ${card.openPoCount} open PO` : ""}
                   </span>
                   <span className="inline-flex items-center gap-1 font-semibold text-(--brand-primary)">
-                    Open 2D Matrix
+                    Edit Threshold / Target
                     <ArrowRight className="size-3.5 transition-transform group-hover:translate-x-0.5" />
                   </span>
                 </div>

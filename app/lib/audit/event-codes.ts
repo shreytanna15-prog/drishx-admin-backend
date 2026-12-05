@@ -53,6 +53,8 @@ export const AuditAction = {
   STOCK_CHECK_SUBMITTED: "STOCK_CHECK_SUBMITTED",
   STOCK_CHECK_VERIFIED: "STOCK_CHECK_VERIFIED",
   STOCK_CHECK_CANCELLED: "STOCK_CHECK_CANCELLED",
+  /** Bulk materialize matrix-allowed zero leaves for a sheet (ensure API). */
+  STOCK_LEAVES_ENSURED: "STOCK_LEAVES_ENSURED",
 
   // Procurement (stock-wise reorder)
   REORDER_RULE_CHANGED: "REORDER_RULE_CHANGED",

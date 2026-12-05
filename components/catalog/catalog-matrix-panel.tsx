@@ -382,10 +382,10 @@ export function CatalogMatrixPanel({
         )}
       >
         <h2 className="mb-2 text-sm font-extrabold uppercase tracking-[0.14em] text-(--brand-primary)">
-          Power matrix
+          Threshold & Target
         </h2>
         <p className="text-sm text-(--brand-text-muted)">
-          Add variants to see the family power matrix.
+          Add variants to edit Threshold and Target on the power matrix.
         </p>
       </section>
     );
@@ -403,12 +403,12 @@ export function CatalogMatrixPanel({
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-extrabold uppercase tracking-[0.14em] text-(--brand-primary)">
-            Power matrix
+            Threshold & Target
           </h2>
           <p className="mt-1 text-xs text-(--brand-text-muted)">
-            Cells: Current / Threshold / Target
+            Each cell: Current / Threshold / Target
             {editable
-              ? ". Threshold and Target are editable; Current is read-only."
+              ? ". Edit Threshold and Target; Current is read-only."
               : ". Triad boxes are ready; Threshold/Target save with stock leaf."}{" "}
             Cross sheet keeps the full +SPH/−CYL grid — gap-fail cells are
             disabled.

@@ -102,6 +102,12 @@ export async function POST(req: NextRequest) {
                 : null,
           actor,
           request: requestCtx,
+          allowFrozenSessionId:
+            typeof body.freezeSessionId === "string"
+              ? body.freezeSessionId
+              : typeof body.allowFrozenSessionId === "string"
+                ? body.allowFrozenSessionId
+                : null,
         });
         adjustments.push(adj);
       }
@@ -132,6 +138,12 @@ export async function POST(req: NextRequest) {
         typeof body.reasonText === "string" ? body.reasonText : null,
       actor: actorFromSession(auth.session),
       request: buildAuditRequestContext(req),
+      allowFrozenSessionId:
+        typeof body.freezeSessionId === "string"
+          ? body.freezeSessionId
+          : typeof body.allowFrozenSessionId === "string"
+            ? body.allowFrozenSessionId
+            : null,
     });
 
     return NextResponse.json({ adjustment }, { status: 201 });

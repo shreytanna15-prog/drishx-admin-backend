@@ -2,8 +2,15 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { ArrowLeft, ArrowRight, RefreshCw, Search, Upload } from "lucide-react";
+import { useParams, useSearchParams } from "next/navigation";
+import {
+  ArrowLeft,
+  ArrowRight,
+  RefreshCw,
+  Search,
+  Snowflake,
+  Upload,
+} from "lucide-react";
 import { AdminPage } from "@/components/admin-shell";
 import { TableSkeleton } from "@/components/admin-skeletons";
 import { Badge } from "@/components/ui/badge";
@@ -19,13 +26,21 @@ import {
 } from "@/components/ui/table";
 import { AdminApiError } from "@/app/lib/admin-api";
 import {
+  fetchCatalogStockCheckSessions,
   importStockCheckCountWorkbookRequest,
+  type CatalogStockCheckSession,
   type StockCheckCountImportResult,
 } from "@/app/lib/admin-stock";
 import {
   fetchPowerWiseVariants,
   type PowerWiseVariantRow,
 } from "@/app/lib/admin-power-wise-stock";
+import {
+  addToFreezeCart,
+  FREEZE_CART_EVENT,
+  isInFreezeCart,
+  removeFromFreezeCart,
+} from "@/app/lib/freeze-cart-storage";
 
 function formatAdditions(adds: number[]) {
   if (adds.length === 0) return "—";
@@ -37,10 +52,25 @@ function formatEyes(eyes: string[]) {
   return eyes.join(", ");
 }
 
+function sheetFrozen(
+  sessions: CatalogStockCheckSession[],
+  productId: string,
+  row: PowerWiseVariantRow
+) {
+  return sessions.find(
+    (s) =>
+      s.productId === productId &&
+      (s.seedVariantId === row.id || s.groupKey === row.groupKey)
+  );
+}
+
 export default function StockAdjustmentsVariantsPage() {
   const params = useParams();
+  const searchParams = useSearchParams();
   const productId =
     typeof params.productId === "string" ? params.productId : "";
+  const freezeSessionId = searchParams.get("freezeSession");
+  const importVariantId = searchParams.get("importVariant");
 
   const [productName, setProductName] = useState("");
   const [familyCode, setFamilyCode] = useState("");
@@ -51,12 +81,30 @@ export default function StockAdjustmentsVariantsPage() {
   const [q, setQ] = useState("");
   const [axisFilter, setAxisFilter] = useState("");
   const [includeInactive, setIncludeInactive] = useState(false);
+  const [cartTick, setCartTick] = useState(0);
+  const [activeSessions, setActiveSessions] = useState<
+    CatalogStockCheckSession[]
+  >([]);
 
   const [importingId, setImportingId] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [importResult, setImportResult] =
     useState<StockCheckCountImportResult | null>(null);
   const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  const loadActive = useCallback(async () => {
+    try {
+      const res = await fetchCatalogStockCheckSessions({
+        activeOnly: true,
+        limit: 100,
+      });
+      setActiveSessions(
+        res.items.filter((s) => s.productId === productId)
+      );
+    } catch {
+      // Non-critical
+    }
+  }, [productId]);
 
   const load = useCallback(async () => {
     if (!productId) return;
@@ -87,7 +135,27 @@ export default function StockAdjustmentsVariantsPage() {
 
   useEffect(() => {
     void load();
-  }, [load]);
+    void loadActive();
+  }, [load, loadActive]);
+
+  useEffect(() => {
+    const bump = () => setCartTick((n) => n + 1);
+    window.addEventListener(FREEZE_CART_EVENT, bump);
+    window.addEventListener("storage", bump);
+    return () => {
+      window.removeEventListener(FREEZE_CART_EVENT, bump);
+      window.removeEventListener("storage", bump);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!importVariantId || !freezeSessionId) return;
+    const input = fileInputRefs.current[importVariantId];
+    if (input) {
+      // Hint: focus the import for the deep-linked sheet
+      input.scrollIntoView?.({ block: "center" });
+    }
+  }, [importVariantId, freezeSessionId, variants]);
 
   async function onImportFile(row: PowerWiseVariantRow, file: File) {
     if (!productId) return;
@@ -99,9 +167,11 @@ export default function StockAdjustmentsVariantsPage() {
         file,
         productId,
         variantId: row.id,
+        freezeSessionId: freezeSessionId || undefined,
       });
       setImportResult(result);
       void load();
+      void loadActive();
     } catch (err) {
       setImportError(
         err instanceof AdminApiError ? err.message : "Import failed."
@@ -118,11 +188,30 @@ export default function StockAdjustmentsVariantsPage() {
       title={productName || "Adjustment matrix"}
       subtitle="One row per power range + axis. Open a sheet to edit, or import a filled Stock Check Excel on a row."
     >
+      {freezeSessionId ? (
+        <div className="mb-4 rounded-lg border border-(--brand-primary)/40 bg-(--brand-primary)/10 px-4 py-3 text-sm text-(--brand-text)">
+          Sheet frozen (resolving) — import diffs for this freeze, then{" "}
+          <Link
+            href="/inventory/stock-checks/freeze-cart"
+            className="font-semibold underline"
+          >
+            Complete freeze
+          </Link>{" "}
+          on the freeze cart.
+        </div>
+      ) : null}
+
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Button asChild variant="outline" size="sm" className="h-9">
           <Link href="/inventory/stock-adjustments">
             <ArrowLeft className="size-4" />
             Products
+          </Link>
+        </Button>
+        <Button asChild variant="outline" size="sm" className="h-9">
+          <Link href="/inventory/stock-checks/freeze-cart">
+            <Snowflake className="size-4" />
+            Freeze cart
           </Link>
         </Button>
         {familyCode ? (
@@ -235,67 +324,121 @@ export default function StockAdjustmentsVariantsPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {variants.map((row) => (
-                <TableRow key={row.groupKey}>
-                  <TableCell className="font-medium">
-                    <div className="flex items-center gap-2">
-                      {row.rangeLabel}
-                      {!row.isActive ? (
-                        <Badge variant="outline" className="text-[10px]">
-                          Inactive
-                        </Badge>
-                      ) : null}
-                    </div>
-                  </TableCell>
-                  <TableCell>{row.axis ?? "—"}</TableCell>
-                  <TableCell className="text-(--brand-text-muted)">
-                    {formatAdditions(row.additions)}
-                  </TableCell>
-                  <TableCell className="text-(--brand-text-muted)">
-                    {formatEyes(row.eyes)}
-                  </TableCell>
-                  <TableCell>{row.variantCount}</TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {row.totalOnHand}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums text-emerald-700 dark:text-emerald-400">
-                    {row.totalAvailable}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <div className="inline-flex items-center gap-2">
-                      <input
-                        ref={(el) => {
-                          fileInputRefs.current[row.id] = el;
-                        }}
-                        type="file"
-                        accept=".xlsx,.xls"
-                        className="hidden"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) void onImportFile(row, file);
-                        }}
-                      />
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={importingId != null}
-                        onClick={() => fileInputRefs.current[row.id]?.click()}
-                      >
-                        <Upload className="size-3.5" />
-                        {importingId === row.id ? "Importing…" : "Import"}
-                      </Button>
-                      <Button asChild size="sm" variant="outline">
-                        <Link
-                          href={`/inventory/stock-adjustments/${productId}/${row.id}`}
+              {variants.map((row) => {
+                void cartTick;
+                const frozen = sheetFrozen(activeSessions, productId, row);
+                const inCart = isInFreezeCart(productId, row.id);
+                const highlightImport =
+                  importVariantId === row.id && !!freezeSessionId;
+                return (
+                  <TableRow
+                    key={row.groupKey}
+                    className={
+                      highlightImport
+                        ? "bg-(--brand-primary)/8"
+                        : undefined
+                    }
+                  >
+                    <TableCell className="font-medium">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {row.rangeLabel}
+                        {!row.isActive ? (
+                          <Badge variant="outline" className="text-[10px]">
+                            Inactive
+                          </Badge>
+                        ) : null}
+                        {frozen ? (
+                          <Badge className="bg-(--brand-primary)/15 text-(--brand-primary) text-[10px]">
+                            {frozen.status}
+                          </Badge>
+                        ) : null}
+                      </div>
+                    </TableCell>
+                    <TableCell>{row.axis ?? "—"}</TableCell>
+                    <TableCell className="text-(--brand-text-muted)">
+                      {formatAdditions(row.additions)}
+                    </TableCell>
+                    <TableCell className="text-(--brand-text-muted)">
+                      {formatEyes(row.eyes)}
+                    </TableCell>
+                    <TableCell>{row.variantCount}</TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {row.totalOnHand}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums text-emerald-700 dark:text-emerald-400">
+                      {row.totalAvailable}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <div className="inline-flex flex-wrap items-center justify-end gap-2">
+                        {frozen ? null : inCart ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              removeFromFreezeCart(productId, row.id);
+                              setCartTick((n) => n + 1);
+                            }}
+                          >
+                            Remove from cart
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              addToFreezeCart({
+                                productId,
+                                variantId: row.id,
+                                groupKey: row.groupKey,
+                                rangeLabel: row.rangeLabel,
+                                axis: row.axis,
+                                productName: productName || row.name,
+                              });
+                              setCartTick((n) => n + 1);
+                            }}
+                          >
+                            <Snowflake className="size-3.5" />
+                            Add to cart
+                          </Button>
+                        )}
+                        <input
+                          ref={(el) => {
+                            fileInputRefs.current[row.id] = el;
+                          }}
+                          type="file"
+                          accept=".xlsx,.xls"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) void onImportFile(row, file);
+                          }}
+                        />
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={importingId != null}
+                          onClick={() => fileInputRefs.current[row.id]?.click()}
                         >
-                          Open matrix
-                          <ArrowRight className="size-3.5" />
-                        </Link>
-                      </Button>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ))}
+                          <Upload className="size-3.5" />
+                          {importingId === row.id ? "Importing…" : "Import"}
+                        </Button>
+                        <Button asChild size="sm" variant="outline">
+                          <Link
+                            href={
+                              freezeSessionId
+                                ? `/inventory/stock-adjustments/${productId}/${row.id}?freezeSession=${freezeSessionId}`
+                                : `/inventory/stock-adjustments/${productId}/${row.id}`
+                            }
+                          >
+                            Open matrix
+                            <ArrowRight className="size-3.5" />
+                          </Link>
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         </div>

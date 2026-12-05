@@ -164,10 +164,10 @@ export default function PowerWiseStockPage() {
   return (
     <AdminPage
       title="Power-wise Inventory"
-      subtitle="Find a product → pick a variant → view stock by power. Read-only. For threshold/target use Stock by Product."
+      subtitle="Walk-in / phone: check On-hand, Reserved, Available, and Blocked by power. Read-only — edit Threshold / Target in Stock Matrix."
     >
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <div className="relative min-w-[220px] flex-1">
+        <div className="relative min-w-55 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-(--brand-text-muted)" />
           <Input
             className="h-9 pl-8"
@@ -181,7 +181,7 @@ export default function PowerWiseStockPage() {
           Refresh
         </Button>
         <Button asChild variant="outline" size="sm" className="h-9">
-          <Link href="/inventory/stock-matrix">Stock by Product</Link>
+          <Link href="/inventory/stock-matrix">Edit Threshold / Target</Link>
         </Button>
       </div>
 
@@ -342,7 +342,7 @@ export default function PowerWiseStockPage() {
                     {card.leafCount} stocked cells
                   </span>
                   <span className="inline-flex items-center gap-1 font-semibold text-(--brand-primary)">
-                    Open variants
+                    Check stock
                     <ArrowRight className="size-3.5 transition-transform group-hover:translate-x-0.5" />
                   </span>
                 </div>

@@ -252,6 +252,7 @@ export function createCatalogStockAdjustmentRequest(body: {
   countedQty: number;
   reasonCode: string;
   reasonText?: string | null;
+  freezeSessionId?: string | null;
 }) {
   return adminFetch<{ adjustment: CatalogStockAdjustment }>(
     `/api/admin/stock/adjustments`,
@@ -269,6 +270,7 @@ export function createBulkCatalogStockAdjustmentsRequest(body: {
     reasonCode: string;
     reasonText?: string | null;
   }>;
+  freezeSessionId?: string | null;
 }) {
   return adminFetch<{ adjustments: CatalogStockAdjustment[]; count: number }>(
     `/api/admin/stock/adjustments`,
@@ -294,6 +296,7 @@ export async function importStockCheckCountWorkbookRequest(input: {
   file: File;
   productId: string;
   variantId: string;
+  freezeSessionId?: string | null;
 }): Promise<StockCheckCountImportResult> {
   const { getAccessToken } = await import("@/app/lib/client-auth");
   const { adminAuthFetch } = await import("@/app/lib/admin-auth-fetch");
@@ -305,6 +308,9 @@ export async function importStockCheckCountWorkbookRequest(input: {
   form.append("file", input.file);
   form.append("productId", input.productId);
   form.append("variantId", input.variantId);
+  if (input.freezeSessionId) {
+    form.append("freezeSessionId", input.freezeSessionId);
+  }
   const res = await adminAuthFetch("/api/admin/stock/adjustments/import", {
     method: "POST",
     body: form,
@@ -351,6 +357,11 @@ export type CatalogStockCheckSession = {
   id: string;
   publicId: string;
   productId: string | null;
+  groupKey: string | null;
+  seedVariantId: string | null;
+  productName: string | null;
+  rangeLabel: string | null;
+  axis: number | null;
   status: string;
   notes: string | null;
   startedById: string;
@@ -369,11 +380,17 @@ export type CatalogStockCheckSession = {
 
 export function fetchCatalogStockCheckSessions(params?: {
   status?: string;
+  statuses?: string[];
+  activeOnly?: boolean;
+  productId?: string;
   page?: number;
   limit?: number;
 }) {
   const sp = new URLSearchParams();
   if (params?.status) sp.set("status", params.status);
+  if (params?.statuses?.length) sp.set("statuses", params.statuses.join(","));
+  if (params?.activeOnly) sp.set("activeOnly", "1");
+  if (params?.productId) sp.set("productId", params.productId);
   if (params?.page) sp.set("page", String(params.page));
   if (params?.limit) sp.set("limit", String(params.limit));
   const qs = sp.toString();
@@ -390,12 +407,97 @@ export function fetchCatalogStockCheckSession(id: string) {
 
 export function startCatalogStockCheckRequest(body: {
   productId?: string;
+  seedVariantId?: string;
+  variantId?: string;
   powerIds?: string[];
+  wholeProduct?: boolean;
   notes?: string | null;
 }) {
   return adminFetch<{ session: CatalogStockCheckSession }>(
     `/api/admin/stock/check-sessions`,
     { method: "POST", body: JSON.stringify(body) }
+  );
+}
+
+export function batchStartCatalogStockCheckSheetsRequest(body: {
+  sheets: Array<{ productId: string; variantId: string }>;
+  notes?: string | null;
+}) {
+  return adminFetch<{
+    results: Array<{
+      productId: string;
+      variantId: string;
+      ok: boolean;
+      session?: CatalogStockCheckSession;
+      error?: string;
+      code?: string;
+    }>;
+    frozen: number;
+    failed: number;
+  }>(`/api/admin/stock/check-sessions`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export type EnsureSheetLeavesPreview = {
+  productId: string;
+  seedVariantId: string;
+  groupKey: string;
+  allowed: number;
+  alreadyExisted: number;
+  missing: number;
+};
+
+export type EnsureSheetLeavesResult = {
+  productId: string;
+  seedVariantId: string;
+  groupKey: string;
+  allowed: number;
+  created: number;
+  alreadyExisted: number;
+};
+
+/** Preview or create missing matrix-allowed leaves for a sheet (qty 0). */
+export function ensureCatalogSheetLeavesRequest(body: {
+  productId: string;
+  variantId: string;
+  preview: true;
+}): Promise<EnsureSheetLeavesPreview>;
+export function ensureCatalogSheetLeavesRequest(body: {
+  productId: string;
+  variantId: string;
+  preview?: false;
+}): Promise<EnsureSheetLeavesResult>;
+export function ensureCatalogSheetLeavesRequest(body: {
+  productId: string;
+  variantId: string;
+  preview?: boolean;
+}) {
+  return adminFetch<EnsureSheetLeavesPreview | EnsureSheetLeavesResult>(
+    `/api/admin/stock/sheet-leaves/ensure`,
+    { method: "POST", body: JSON.stringify(body) }
+  );
+}
+
+export function beginResolveCatalogStockCheckRequest(id: string) {
+  return adminFetch<{ session: CatalogStockCheckSession }>(
+    `/api/admin/stock/check-sessions/${id}/resolve`,
+    { method: "POST", body: JSON.stringify({}) }
+  );
+}
+
+export function completeResolveCatalogStockCheckRequest(id: string) {
+  return adminFetch<{ session: CatalogStockCheckSession }>(
+    `/api/admin/stock/check-sessions/${id}/complete`,
+    { method: "POST", body: JSON.stringify({}) }
+  );
+}
+
+export function verifySameCatalogStockCheckRequest(id: string) {
+  return adminFetch<{ session: CatalogStockCheckSession }>(
+    `/api/admin/stock/check-sessions/${id}/verify-same`,
+    { method: "POST", body: JSON.stringify({}) }
   );
 }
 

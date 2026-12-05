@@ -398,10 +398,12 @@ export async function createCatalogStockAdjustment(input: {
   actor: AuditActor;
   request?: AuditRequestContext | null;
   /**
-   * When verifying a stock-check session, allow posting against leaves frozen
-   * by that session only.
+   * Allow posting against leaves frozen by this session.
+   * Session must be RESOLVING unless `forVerify` (legacy count-verify path).
    */
   allowFrozenSessionId?: string | null;
+  /** Legacy verify path may adjust while session is still OPEN/SUBMITTED. */
+  forVerify?: boolean;
   /** Optional tx client when nested inside another transaction (e.g. verify). */
   client?: Prisma.TransactionClient;
 }): Promise<CatalogStockAdjustmentDto> {
@@ -462,6 +464,32 @@ export async function createCatalogStockAdjustment(input: {
 
   const run = async (tx: Prisma.TransactionClient) => {
     await tx.$queryRaw`SELECT "id" FROM "LensProductPower" WHERE "id" = ${leaf.id} FOR UPDATE`;
+    if (input.allowFrozenSessionId) {
+      const freezeSession = await tx.catalogStockCheckSession.findUnique({
+        where: { id: input.allowFrozenSessionId },
+        select: { id: true, status: true },
+      });
+      if (!freezeSession) {
+        throw new CatalogStockAdjustmentError(
+          "Freeze session not found.",
+          404,
+          "FREEZE_SESSION_NOT_FOUND"
+        );
+      }
+      const ok =
+        freezeSession.status === "RESOLVING" ||
+        (input.forVerify &&
+          (freezeSession.status === "OPEN" ||
+            freezeSession.status === "SUBMITTED"));
+      if (!ok) {
+        throw new CatalogStockAdjustmentError(
+          "Stock is frozen. Begin resolve on the freeze cart before adjusting, or finish/cancel the check.",
+          409,
+          "LEAF_FROZEN",
+          { sessionId: freezeSession.id, status: freezeSession.status }
+        );
+      }
+    }
     try {
       await assertCatalogPowersNotFrozen([leaf.id], {
         exceptSessionId: input.allowFrozenSessionId,

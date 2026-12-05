@@ -41,6 +41,8 @@ export async function importStockCheckCountWorkbook(input: {
   buffer: ArrayBuffer | Buffer;
   productId: string;
   variantId: string;
+  /** Required when sheet leaves are frozen — session must be RESOLVING. */
+  allowFrozenSessionId?: string | null;
   actor: AuditActor;
   request?: AuditRequestContext | null;
 }): Promise<StockCheckImportResult> {
@@ -123,6 +125,7 @@ export async function importStockCheckCountWorkbook(input: {
         reasonCode: "physical_mismatch",
         actor: input.actor,
         request: input.request,
+        allowFrozenSessionId: input.allowFrozenSessionId,
       });
       report.push({
         label: item.label,

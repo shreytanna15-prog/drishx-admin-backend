@@ -77,8 +77,9 @@ export function PowerWiseMatrixPanel({
   return (
     <div className={cn("space-y-6", className)}>
       <p className="text-xs text-(--brand-text-muted)">
-        Each cell shows On-hand / Reserved / Available / Blocked. Missing stock
-        leaves show 0. Cross-gap cells stay ×.
+        Stock check — each cell: On-hand / Reserved / Available / Blocked.
+        Missing leaves show 0. Cross-gap cells stay ×. Not for Threshold /
+        Target.
       </p>
       {model.sheets.map((sheet) => (
         <PowerWiseSheet

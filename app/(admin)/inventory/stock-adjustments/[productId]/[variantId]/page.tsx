@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import { ArrowLeft, Save } from "lucide-react";
 import { AdminPage } from "@/components/admin-shell";
 import { DetailSkeleton } from "@/components/admin-skeletons";
@@ -16,10 +16,10 @@ import {
   createCatalogStockAdjustmentRequest,
   createBulkCatalogStockAdjustmentsRequest,
   fetchCatalogStockAdjustments,
-  fetchCatalogStockPowers,
   CATALOG_STOCK_ADJUSTMENT_REASONS,
   CATALOG_STOCK_ADJUSTMENT_REASON_LABELS,
   type CatalogStockAdjustment,
+  type CatalogStockAdjustmentReasonCode,
 } from "@/app/lib/admin-stock";
 import {
   fetchPowerWiseVariantMatrix,
@@ -29,10 +29,12 @@ import {
 
 export default function StockAdjustmentMatrixPage() {
   const params = useParams();
+  const searchParams = useSearchParams();
   const productId =
     typeof params.productId === "string" ? params.productId : "";
   const variantId =
     typeof params.variantId === "string" ? params.variantId : "";
+  const freezeSessionId = searchParams.get("freezeSession");
 
   const [data, setData] = useState<PowerWiseVariantMatrix | null>(null);
   const [loading, setLoading] = useState(true);
@@ -43,7 +45,8 @@ export default function StockAdjustmentMatrixPage() {
   const [selectedCells, setSelectedCells] = useState<Set<string>>(new Set());
   const [cellQtys, setCellQtys] = useState<Record<string, string>>({});
   const [bulkQty, setBulkQty] = useState("");
-  const [reasonCode, setReasonCode] = useState("opening_stock");
+  const [reasonCode, setReasonCode] =
+    useState<CatalogStockAdjustmentReasonCode>("counting_error");
   const [reasonText, setReasonText] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -156,7 +159,7 @@ export default function StockAdjustmentMatrixPage() {
     setSelectedCells(new Set());
     setCellQtys({});
     setBulkQty("");
-    setReasonCode("opening_stock");
+    setReasonCode("counting_error");
     setReasonText("");
     setSaveError(null);
     setSaveSuccess(null);
@@ -181,12 +184,11 @@ export default function StockAdjustmentMatrixPage() {
     setSaveSuccess(null);
 
     try {
-      // Build adjustment payloads
-      const lines: Array<{
-        powerId?: string;
-        variantId?: string;
-        sph?: number;
-        cyl?: number;
+      // Same identity as Excel import: variantId + sph + cyl → server upserts.
+      const items: Array<{
+        variantId: string;
+        sph: number;
+        cyl: number;
         countedQty: number;
         reasonCode: string;
         reasonText?: string;
@@ -198,21 +200,15 @@ export default function StockAdjustmentMatrixPage() {
             ? Number(bulkQty)
             : Number(cellQtys[cellKey] ?? "");
         if (!Number.isFinite(qty) || qty < 0) continue;
-        // Find the leaf for this cell key
-        const leafEntry = Object.entries(data?.leaves ?? {}).find(
-          ([k]) => k === cellKey
-        );
-        const leaf = leafEntry?.[1];
 
-        // Parse cell key to get variantId, sph, cyl
         const parts = cellKey.split(":");
-        const vId = parts[0];
-        const sph = parseFloat(parts[1]);
-        const cyl = parseFloat(parts[2]);
+        const variantId = parts[0]?.trim() ?? "";
+        const sph = Number(parts[1]);
+        const cyl = Number(parts[2]);
+        if (!variantId || !Number.isFinite(sph) || !Number.isFinite(cyl)) continue;
 
-        lines.push({
-          powerId: leaf ? leafEntry![0].split(":")[0] : undefined,
-          variantId: vId,
+        items.push({
+          variantId,
           sph,
           cyl,
           countedQty: qty,
@@ -221,52 +217,24 @@ export default function StockAdjustmentMatrixPage() {
         });
       }
 
-      if (lines.length === 0) {
+      if (items.length === 0) {
         setSaveError("No valid quantities to save.");
         return;
       }
 
-      // Need powerId for each line — fetch powers
-      // For simplicity, use the leaf key's powerId
-      // Actually, the adjustment API needs powerId. Let me fetch powers.
-      const powersRes = await fetchCatalogStockPowers({
-        q: undefined,
-        limit: 200,
-      });
-
-      // Match cell keys to power IDs
-      const powerMap = new Map<string, string>();
-      for (const p of powersRes.items) {
-        const key = `${p.variantId}:${p.sph.toFixed(2)}:${p.cyl.toFixed(2)}`;
-        powerMap.set(key, p.id);
-      }
-
-      const adjustments = lines.map((line) => {
-        const cellKey = `${line.variantId}:${line.sph?.toFixed(2)}:${line.cyl?.toFixed(2)}`;
-        const powerId = powerMap.get(cellKey);
-        return {
-          powerId: powerId ?? "",
-          countedQty: line.countedQty,
-          reasonCode: line.reasonCode,
-          reasonText: line.reasonText,
-        };
-      });
-
-      // Filter out lines without powerId (can't adjust non-existent leaves yet)
-      const validAdjustments = adjustments.filter((a) => a.powerId);
-
-      if (validAdjustments.length === 0) {
-        setSaveError("No matching stock leaves found. Adjustments require existing leaves.");
-        return;
-      }
-
-      if (validAdjustments.length === 1) {
-        await createCatalogStockAdjustmentRequest(validAdjustments[0]);
+      if (items.length === 1) {
+        await createCatalogStockAdjustmentRequest({
+          ...items[0]!,
+          freezeSessionId: freezeSessionId || undefined,
+        });
       } else {
-        await createBulkCatalogStockAdjustmentsRequest({ items: validAdjustments });
+        await createBulkCatalogStockAdjustmentsRequest({
+          items,
+          freezeSessionId: freezeSessionId || undefined,
+        });
       }
 
-      setSaveSuccess(`${validAdjustments.length} adjustment(s) applied.`);
+      setSaveSuccess(`${items.length} adjustment(s) applied.`);
       await load();
       await loadHistory();
       handleReset();
@@ -284,7 +252,7 @@ export default function StockAdjustmentMatrixPage() {
     bulkQty,
     reasonCode,
     reasonText,
-    data,
+    freezeSessionId,
     load,
     loadHistory,
     handleReset,
@@ -309,9 +277,28 @@ export default function StockAdjustmentMatrixPage() {
       title={data?.name || "Adjustment matrix"}
       subtitle="Edit on-hand quantities. Use Bulk select for row/column multi-select."
     >
+      {freezeSessionId ? (
+        <div className="mb-4 rounded-lg border border-(--brand-primary)/40 bg-(--brand-primary)/10 px-4 py-3 text-sm text-(--brand-text)">
+          Sheet frozen (resolving) — finish adjustments, then{" "}
+          <Link
+            href="/inventory/stock-checks/freeze-cart"
+            className="font-semibold underline"
+          >
+            Complete freeze
+          </Link>{" "}
+          on the freeze cart.
+        </div>
+      ) : null}
+
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Button asChild variant="outline" size="sm" className="h-9">
-          <Link href={`/inventory/stock-adjustments/${productId}`}>
+          <Link
+            href={
+              freezeSessionId
+                ? `/inventory/stock-adjustments/${productId}?freezeSession=${freezeSessionId}`
+                : `/inventory/stock-adjustments/${productId}`
+            }
+          >
             <ArrowLeft className="size-4" />
             Sheets
           </Link>
@@ -355,11 +342,25 @@ export default function StockAdjustmentMatrixPage() {
         <DetailSkeleton />
       ) : (
         <div className="space-y-4">
-          {/* Adjustment form — full-width bar, tight vertical 2×2 */}
+          {/* Adjustment form — one line: bulk | purpose … Save/Reset */}
           <div className="w-full rounded-lg border border-(--brand-card-border) bg-(--brand-card) px-4 py-2.5">
-            <div className="grid grid-cols-1 items-center gap-x-8 gap-y-2 sm:grid-cols-2">
-              {/* Row 1 Col 1 — bulk select */}
-              <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+              {/* Left: bulk select + new qty */}
+              <div className="flex flex-col gap-1">
+                <div className="flex items-baseline gap-2">
+                  <span className="text-[11px] font-semibold text-(--brand-text)">
+                    Bulk select
+                  </span>
+                  <span
+                    className={
+                      selectMode
+                        ? "text-[11px] font-bold tabular-nums text-sky-600 dark:text-sky-400"
+                        : "text-[11px] tabular-nums text-(--brand-text-muted)"
+                    }
+                  >
+                    {selectMode ? selectedCells.size : 0} selected
+                  </span>
+                </div>
                 <Button
                   type="button"
                   size="sm"
@@ -374,47 +375,12 @@ export default function StockAdjustmentMatrixPage() {
                 >
                   {selectMode ? "Done selecting" : "Bulk select"}
                 </Button>
-                {selectMode ? (
-                  <span className="text-xs font-bold tabular-nums text-sky-600 dark:text-sky-400">
-                    {selectedCells.size} selected
-                  </span>
-                ) : dirtyQtyKeys.length > 0 ? (
-                  <span className="text-xs text-(--brand-text-muted)">
-                    {dirtyQtyKeys.length} cell
-                    {dirtyQtyKeys.length === 1 ? "" : "s"} with qty
-                  </span>
-                ) : null}
               </div>
 
-              {/* Row 1 Col 2 — purpose */}
-              <div className="flex items-center gap-2">
-                <label className="shrink-0 text-xs font-semibold text-(--brand-text)">
-                  Purpose
-                </label>
-                <AdminSelect
-                  value={reasonCode}
-                  onValueChange={setReasonCode}
-                  options={CATALOG_STOCK_ADJUSTMENT_REASONS.map((r) => ({
-                    value: r,
-                    label: CATALOG_STOCK_ADJUSTMENT_REASON_LABELS[r],
-                  }))}
-                  triggerClassName="h-8 w-96"
-                />
-                {reasonCode === "other" ? (
-                  <Input
-                    className="h-8 w-40"
-                    placeholder="Describe purpose"
-                    value={reasonText}
-                    onChange={(e) => setReasonText(e.target.value)}
-                  />
-                ) : null}
-              </div>
-
-              {/* Row 2 Col 1 — new quantity (always visible; disabled outside bulk) */}
-              <div className="flex items-center gap-2">
+              <div className="flex flex-col gap-1">
                 <label
                   htmlFor="adj-bulk-qty"
-                  className="shrink-0 text-xs font-semibold text-(--brand-text)"
+                  className="text-[11px] font-semibold text-(--brand-text)"
                 >
                   New quantity
                 </label>
@@ -431,31 +397,70 @@ export default function StockAdjustmentMatrixPage() {
                 />
               </div>
 
-              {/* Row 2 Col 2 — save / reset */}
-              <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  className="h-8"
-                  disabled={saveTargetCount === 0 || saving}
-                  onClick={() => void handleSave()}
-                >
-                  <Save className="size-3.5" />
-                  {saving ? "Saving…" : "Save"}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-8"
-                  disabled={
-                    saving ||
-                    (selectedCells.size === 0 &&
-                      dirtyQtyKeys.length === 0 &&
-                      bulkQty === "")
-                  }
-                  onClick={handleReset}
-                >
-                  Reset
-                </Button>
+              {/* Far right: purpose + Save / Reset */}
+              <div className="ml-auto flex flex-wrap items-start gap-x-3 gap-y-2">
+                <div
+                  className="mt-5 hidden h-9 w-px shrink-0 bg-(--brand-card-border) sm:block"
+                  aria-hidden
+                />
+
+                <div className="flex flex-col gap-1">
+                  <label className="text-[11px] font-semibold text-(--brand-text)">
+                    Purpose
+                  </label>
+                  <div className="flex h-9 items-center gap-2">
+                    <AdminSelect
+                      value={reasonCode}
+                      onValueChange={(v) =>
+                        setReasonCode(v as CatalogStockAdjustmentReasonCode)
+                      }
+                      options={CATALOG_STOCK_ADJUSTMENT_REASONS.map((r) => ({
+                        value: r,
+                        label: CATALOG_STOCK_ADJUSTMENT_REASON_LABELS[r],
+                      }))}
+                      triggerClassName="h-9 min-w-80 w-80"
+                    />
+                    {reasonCode === "other" ? (
+                      <Input
+                        className="h-9 w-44"
+                        placeholder="Describe purpose"
+                        value={reasonText}
+                        onChange={(e) => setReasonText(e.target.value)}
+                      />
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <span className="text-[11px] font-semibold text-transparent select-none">
+                    Actions
+                  </span>
+                  <div className="flex h-9 items-center gap-2">
+                    <Button
+                      size="sm"
+                      className="h-9"
+                      disabled={saveTargetCount === 0 || saving}
+                      onClick={() => void handleSave()}
+                    >
+                      <Save className="size-3.5" />
+                      {saving ? "Saving…" : "Save"}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-9"
+                      disabled={
+                        saving ||
+                        (selectedCells.size === 0 &&
+                          dirtyQtyKeys.length === 0 &&
+                          bulkQty === "")
+                      }
+                      onClick={handleReset}
+                    >
+                      Reset
+                    </Button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
