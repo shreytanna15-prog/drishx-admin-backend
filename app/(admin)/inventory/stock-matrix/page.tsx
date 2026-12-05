@@ -2,7 +2,15 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, ArrowRight, Layers, RefreshCw, Search } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowRight,
+  Layers,
+  Play,
+  RefreshCw,
+  Search,
+} from "lucide-react";
+import { AdminConfirmDialog } from "@/components/admin-confirm-dialog";
 import { AdminPage } from "@/components/admin-shell";
 import { AdminSelect } from "@/components/admin-select";
 import { CardGridSkeleton } from "@/components/admin-skeletons";
@@ -12,8 +20,16 @@ import { Input } from "@/components/ui/input";
 import { AdminApiError } from "@/app/lib/admin-api";
 import {
   fetchCatalogStockOverview,
+  runCatalogReorderCheckRequest,
   type CatalogStockOverview,
 } from "@/app/lib/admin-stock";
+
+type ReorderRunSummary = {
+  scanned: number;
+  created: number;
+  suppressed: number;
+  notNeeded: number;
+};
 
 export default function CatalogStockOverviewPage() {
   const [overview, setOverview] = useState<CatalogStockOverview | null>(null);
@@ -22,9 +38,13 @@ export default function CatalogStockOverviewPage() {
   const [q, setQ] = useState("");
   const [familyCode, setFamilyCode] = useState("");
   const [shortageOnly, setShortageOnly] = useState(false);
+  const [runOpen, setRunOpen] = useState(false);
+  const [runBusy, setRunBusy] = useState(false);
+  const [runError, setRunError] = useState<string | null>(null);
+  const [runSummary, setRunSummary] = useState<ReorderRunSummary | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (opts?: { quiet?: boolean }) => {
+    if (!opts?.quiet) setLoading(true);
     setError(null);
     try {
       const res = await fetchCatalogStockOverview();
@@ -34,13 +54,51 @@ export default function CatalogStockOverviewPage() {
         err instanceof AdminApiError ? err.message : "Failed to load overview."
       );
     } finally {
-      setLoading(false);
+      if (!opts?.quiet) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  function openRunDialog() {
+    setRunError(null);
+    setRunSummary(null);
+    setRunOpen(true);
+  }
+
+  function closeRunDialog() {
+    if (runBusy) return;
+    setRunOpen(false);
+    setRunError(null);
+  }
+
+  async function confirmRunReorder() {
+    if (runBusy) return;
+    setRunBusy(true);
+    setRunError(null);
+    try {
+      const res = await runCatalogReorderCheckRequest();
+      const summary: ReorderRunSummary = {
+        scanned: res.scanned ?? 0,
+        created: res.created ?? 0,
+        suppressed: res.suppressed ?? 0,
+        notNeeded: res.notNeeded ?? 0,
+      };
+      setRunSummary(summary);
+      setRunOpen(false);
+      await load({ quiet: true });
+    } catch (err) {
+      setRunError(
+        err instanceof AdminApiError
+          ? err.message
+          : "Failed to run reorder check."
+      );
+    } finally {
+      setRunBusy(false);
+    }
+  }
 
   const cards = useMemo(() => {
     const list = overview?.productCards ?? [];
@@ -105,15 +163,37 @@ export default function CatalogStockOverviewPage() {
         <Badge className="h-9 gap-1.5 rounded-md bg-(--brand-primary)/15 px-3 text-xs font-semibold text-(--brand-primary) hover:bg-(--brand-primary)/15">
           For Threshold & Target updates
         </Badge>
-        <label className="flex h-9 items-center gap-2 rounded-md border border-(--brand-card-border) bg-(--brand-card) px-3 text-xs font-medium whitespace-nowrap text-(--brand-text)">
-          <input
-            type="checkbox"
-            checked={shortageOnly}
-            onChange={(e) => setShortageOnly(e.target.checked)}
-          />
-          Active shortages only
-        </label>
+        <div className="flex shrink-0 items-center gap-2">
+          <label className="flex h-9 items-center gap-2 rounded-md border border-(--brand-card-border) bg-(--brand-card) px-3 text-xs font-medium whitespace-nowrap text-(--brand-text)">
+            <input
+              type="checkbox"
+              checked={shortageOnly}
+              onChange={(e) => setShortageOnly(e.target.checked)}
+            />
+            Active shortages only
+          </label>
+          <Button size="sm" className="h-9" onClick={openRunDialog}>
+            <Play className="size-4" />
+            Run reorder
+          </Button>
+        </div>
       </div>
+
+      {runSummary && !runOpen ? (
+        <div className="mb-4 rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100">
+          Reorder finished — scanned {runSummary.scanned}, created{" "}
+          {runSummary.created}, already on PO {runSummary.suppressed}, not needed{" "}
+          {runSummary.notNeeded}.{" "}
+          {runSummary.created > 0 ? (
+            <Link
+              href="/procurement/requests"
+              className="font-semibold underline underline-offset-2"
+            >
+              Open Procurement Cart
+            </Link>
+          ) : null}
+        </div>
+      ) : null}
 
       {error ? (
         <p className="text-sm text-red-600">{error}</p>
@@ -216,6 +296,31 @@ export default function CatalogStockOverviewPage() {
           })}
         </div>
       )}
+
+      <AdminConfirmDialog
+        open={runOpen}
+        title="Run reorder?"
+        description={
+          <>
+            <p>
+              Scans every power cell with Threshold or Target set. Leaves at or
+              below threshold get a procurement request (buy qty = target −
+              available − incoming). Cells that already have an open PO are
+              skipped.
+            </p>
+            <p className="mt-2">
+              This does not create a purchase order — review lines in the
+              Procurement Cart afterward.
+            </p>
+          </>
+        }
+        confirmLabel={runBusy ? "Running…" : "Run reorder"}
+        cancelLabel="Cancel"
+        busy={runBusy}
+        error={runError}
+        onCancel={closeRunDialog}
+        onConfirm={() => void confirmRunReorder()}
+      />
     </AdminPage>
   );
 }
