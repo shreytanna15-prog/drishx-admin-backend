@@ -14,6 +14,8 @@ import { isProcurementLensType } from "./procurement-lens";
 export const RECEIVE_EXCEL_COLUMN_MAP = {
   lensType: ["lensType", "lens_type", "type"],
   lensId: ["lensId", "lens_id", "id", "sku"],
+  /** DrishX variant SKU when column is explicitly named (prefer over legacy sku→lensId). */
+  skuCode: ["skuCode", "sku_code", "variantSku", "variant_sku"],
   lensProductPowerId: [
     "lensProductPowerId",
     "lens_product_power_id",
@@ -33,6 +35,7 @@ export type ParsedExcelDelivery = {
   rowNumber: number;
   lensType: LensType | null;
   lensId: string | null;
+  skuCode: string | null;
   lensProductPowerId: string | null;
   productLabel: string | null;
   rangeLabel: string | null;
@@ -96,7 +99,8 @@ function parseLensType(raw: string): LensType | null {
 
 /**
  * Parse a power-wise receive workbook buffer.
- * Requires quantity plus either lensType+lensId or lensProductPowerId.
+ * Identity per row: lensProductPowerId | lensType+lensId | skuCode+sph+cyl |
+ * product title + sph+cyl (resolved later via supplier product aliases).
  */
 export async function parseReceiveExcelBuffer(
   buffer: ArrayBuffer | Buffer
@@ -120,6 +124,7 @@ export async function parseReceiveExcelBuffer(
   const col = {
     lensType: findColumn(headers, RECEIVE_EXCEL_COLUMN_MAP.lensType),
     lensId: findColumn(headers, RECEIVE_EXCEL_COLUMN_MAP.lensId),
+    skuCode: findColumn(headers, RECEIVE_EXCEL_COLUMN_MAP.skuCode),
     lensProductPowerId: findColumn(
       headers,
       RECEIVE_EXCEL_COLUMN_MAP.lensProductPowerId
@@ -137,9 +142,17 @@ export async function parseReceiveExcelBuffer(
   const warnings: string[] = [];
   const hasLegacyCols = col.lensType >= 0 && col.lensId >= 0;
   const hasCatalogCol = col.lensProductPowerId >= 0;
-  if (!hasLegacyCols && !hasCatalogCol) {
+  const hasSkuPowerCols = col.skuCode >= 0 && col.sph >= 0 && col.cyl >= 0;
+  const hasSupplierTitleCols =
+    col.productLabel >= 0 && col.sph >= 0 && col.cyl >= 0;
+  if (
+    !hasLegacyCols &&
+    !hasCatalogCol &&
+    !hasSkuPowerCols &&
+    !hasSupplierTitleCols
+  ) {
     errors.push(
-      "Missing identity columns: provide lensType+lensId and/or lensProductPowerId."
+      "Missing identity columns: provide lensProductPowerId, lensType+lensId, skuCode+sph+cyl, or product+sph+cyl."
     );
   }
   if (col.quantity < 0) errors.push("Missing required column: quantity.");
@@ -154,11 +167,30 @@ export async function parseReceiveExcelBuffer(
       col.lensType >= 0 ? cellText(row.getCell(col.lensType + 1).value) : "";
     const lensId =
       col.lensId >= 0 ? cellText(row.getCell(col.lensId + 1).value) : "";
+    const skuCode =
+      col.skuCode >= 0 ? cellText(row.getCell(col.skuCode + 1).value) : "";
     const lensProductPowerId =
       col.lensProductPowerId >= 0
         ? cellText(row.getCell(col.lensProductPowerId + 1).value)
         : "";
-    if (!lensTypeRaw && !lensId && !lensProductPowerId) return;
+    const productLabel =
+      col.productLabel >= 0
+        ? cellText(row.getCell(col.productLabel + 1).value) || null
+        : null;
+    const sph =
+      col.sph >= 0 ? cellNumber(row.getCell(col.sph + 1).value) : null;
+    const cyl =
+      col.cyl >= 0 ? cellNumber(row.getCell(col.cyl + 1).value) : null;
+
+    if (
+      !lensTypeRaw &&
+      !lensId &&
+      !lensProductPowerId &&
+      !skuCode &&
+      !productLabel
+    ) {
+      return;
+    }
 
     const lensType = lensTypeRaw ? parseLensType(lensTypeRaw) : null;
     const qtyRaw = cellNumber(row.getCell(col.quantity + 1).value);
@@ -169,9 +201,14 @@ export async function parseReceiveExcelBuffer(
       errors.push(`Row ${rowNumber}: invalid lensType "${lensTypeRaw}".`);
       return;
     }
-    if (!lensProductPowerId && (!lensType || !lensId)) {
+
+    const hasPowerId = Boolean(lensProductPowerId);
+    const hasLegacy = Boolean(lensType && lensId);
+    const hasSkuLeaf = Boolean(skuCode && sph != null && cyl != null);
+    const hasTitleLeaf = Boolean(productLabel && sph != null && cyl != null);
+    if (!hasPowerId && !hasLegacy && !hasSkuLeaf && !hasTitleLeaf) {
       errors.push(
-        `Row ${rowNumber}: provide lensProductPowerId or lensType+lensId.`
+        `Row ${rowNumber}: provide lensProductPowerId, lensType+lensId, skuCode+sph+cyl, or product+sph+cyl.`
       );
       return;
     }
@@ -187,7 +224,11 @@ export async function parseReceiveExcelBuffer(
 
     const key = lensProductPowerId
       ? `power:${lensProductPowerId}`
-      : `${lensType}::${lensId}`;
+      : skuCode && sph != null && cyl != null
+        ? `sku:${skuCode}:${sph}:${cyl}`
+        : productLabel && sph != null && cyl != null
+          ? `title:${productLabel}:${sph}:${cyl}`
+          : `${lensType}::${lensId}`;
     if (seenKeys.has(key)) {
       warnings.push(
         `Row ${rowNumber}: duplicate power ${key} — quantities will be summed.`
@@ -195,20 +236,13 @@ export async function parseReceiveExcelBuffer(
     }
     seenKeys.add(key);
 
-    const sph =
-      col.sph >= 0 ? cellNumber(row.getCell(col.sph + 1).value) : null;
-    const cyl =
-      col.cyl >= 0 ? cellNumber(row.getCell(col.cyl + 1).value) : null;
-
     rows.push({
       rowNumber,
       lensType,
       lensId: lensId || null,
+      skuCode: skuCode || null,
       lensProductPowerId: lensProductPowerId || null,
-      productLabel:
-        col.productLabel >= 0
-          ? cellText(row.getCell(col.productLabel + 1).value) || null
-          : null,
+      productLabel,
       rangeLabel:
         col.rangeLabel >= 0
           ? cellText(row.getCell(col.rangeLabel + 1).value) || null

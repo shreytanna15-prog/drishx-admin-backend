@@ -475,7 +475,15 @@ export function receiptConfirmBlockers(receipt: {
   status: string;
   billStoragePath: string | null;
   excelStoragePath: string | null;
-  lines: Array<{ acceptedQuantity: number; purchaseOrderLineId: string | null }>;
+  lines: Array<{
+    acceptedQuantity: number;
+    purchaseOrderLineId: string | null;
+    lineStatus?: string | null;
+    productLabel?: string | null;
+    lensProductPowerId?: string | null;
+    lensType?: string | null;
+    lensId?: string | null;
+  }>;
   billSummaries: Array<{ difference: number; resolution: string | null }>;
 }): string[] {
   const blockers: string[] = [];
@@ -488,6 +496,18 @@ export function receiptConfirmBlockers(receipt: {
   const unresolved = unresolvedRangeMismatches(receipt.billSummaries).length;
   if (unresolved > 0) {
     blockers.push(`${unresolved} range-wise bill mismatch(es) need a resolution.`);
+  }
+  const unmappedTitles = receipt.lines.filter(
+    (l) =>
+      l.lineStatus === "INVALID" &&
+      Boolean(l.productLabel?.trim()) &&
+      !l.lensProductPowerId &&
+      !(l.lensType && l.lensId)
+  ).length;
+  if (unmappedTitles > 0) {
+    blockers.push(
+      `${unmappedTitles} supplier product title(s) are not mapped to a catalog variant. Map them under Procurement → Catalog maps, then re-upload or exclude those rows.`
+    );
   }
   if (receipt.lines.some((l) => l.acceptedQuantity > 0 && !l.purchaseOrderLineId)) {
     blockers.push("Units are accepted on a power that is not on the purchase order.");

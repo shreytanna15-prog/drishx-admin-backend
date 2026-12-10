@@ -176,6 +176,11 @@ const NAV_SECTIONS: NavSection[] = [
         icon: Store,
         href: "/procurement/suppliers",
       },
+      {
+        title: "Catalog maps",
+        icon: Layers,
+        href: "/procurement/catalog-maps",
+      },
     ],
   },
   {

@@ -158,6 +158,21 @@ describe("Confirm Receipt gating (documents vs stock posting)", () => {
     assert.ok(receiptConfirmBlockers({ ...ready, lines: [{ acceptedQuantity: 0, purchaseOrderLineId: "l1" }] }).length > 0);
     assert.ok(receiptConfirmBlockers({ ...ready, lines: [{ acceptedQuantity: 1, purchaseOrderLineId: null }] }).length > 0);
   });
+  it("blocks confirm when INVALID lines have supplier titles but no catalog identity", () => {
+    const blockers = receiptConfirmBlockers({
+      ...ready,
+      lines: [
+        {
+          acceptedQuantity: 1,
+          purchaseOrderLineId: "l1",
+          lineStatus: "INVALID",
+          productLabel: "CR 1.56 ± HC",
+          lensProductPowerId: null,
+        },
+      ],
+    });
+    assert.match(blockers.join(" "), /not mapped/);
+  });
   it("validates range resolutions", () => {
     assert.equal(isRangeResolution("BILL_CORRECTION"), true);
     assert.equal(isRangeResolution("DROP TABLE"), false);
@@ -204,7 +219,18 @@ describe("Create-PO Excel import", () => {
     const res = await parsePoImportWorkbook(buf);
     assert.deepEqual(res.errors, []);
     assert.equal(res.rows.length, 2);
-    assert.deepEqual(res.rows[0], { rowNumber: 2, lensType: "SINGLE_VISION", lensId: "lens-a", requiredQuantity: 10, poQuantity: 12, rate: 1250.5 });
+    assert.deepEqual(res.rows[0], {
+      rowNumber: 2,
+      lensType: "SINGLE_VISION",
+      lensId: "lens-a",
+      lensProductPowerId: null,
+      skuCode: null,
+      sph: null,
+      cyl: null,
+      requiredQuantity: 10,
+      poQuantity: 12,
+      rate: 1250.5,
+    });
     assert.equal(res.rows[1]!.lensType, "KRYPTOK");
     assert.equal(res.rows[1]!.requiredQuantity, 5);
     assert.equal(res.rows[1]!.rate, null);

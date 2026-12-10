@@ -3,29 +3,28 @@
 **Companion:** [CLIENT-PLAN.md](./CLIENT-PLAN.md) (product contract — do not contradict without updating both)  
 **Catalog:** [../product-catalog/DEVELOPER-GUIDE.md](../product-catalog/DEVELOPER-GUIDE.md) + [CLIENT-PLAN.md](../product-catalog/CLIENT-PLAN.md)  
 **Notes:** [../stock-management-notes.md](../stock-management-notes.md)  
-**Legacy tracker:** [../remaining-work.md](../remaining-work.md) → RW-08 (keep **rules**; replace **identity** with catalog stock leaf)
+**Legacy tracker:** [../remaining-work.md](../remaining-work.md) → RW-08 (keep **rules**; identity = catalog stock leaf)  
+**Slice specs:** Storefront / Power-wise / Dashboard / Check-Adjustment / Transactions docs in this folder  
+**Status:** Synced to **shipped code** (client green-flag Mar 2026). S1–S5 + Storefront nav are in production use; optional polish listed under §7.
 
-**Repos:** `drishx-admin-backend`  
-**Data note:** Development phase — no production stock to preserve. Prefer clean identity under catalog; dual-write to legacy lens rows only if shop/orders still require `lensType`+`lensId` until cutover.
+**Repos:** `drishx-admin-backend` (shop browse also `drishx-web-app` + `drishx-mobile-app` for Storefront)  
+**Data note:** Prefer clean identity under catalog; dual-write to legacy lens rows only if shop/orders still require `lensType`+`lensId` until buy/detail cutover.
 
 **Locked stock identity:** `(lensProductVariantId, sph, cyl)` — axis / ADD / eye / parent attrs / range come from the variant (+ parent). Do **not** key stock by parent + duplicated optical dims.
 
-**Source of truth:** new multi-layer catalog (`LensProduct` / variants / `catalog-matrix.ts` + `CatalogMatrixPanel`). Catalog detail (`/inventory/products-catalog/[id]`) stays **read-only** for product setup; live editable stock matrix lives at **`/inventory/stock-matrix/[id]`** (with Cross Style B `allowed: false` → disabled ×).
-
-**Do not touch (this phase):** `/inventory/stock-matrix`, `app/lib/stock-matrix.ts` band expansion for cross, or legacy lens-table identity — leave until cutover / redirect. All new stock matrix work goes on `/inventory/stock-matrix/[id]`.
+**Source of truth:** multi-layer catalog (`LensProduct` / variants / `catalog-matrix.ts` + `CatalogMatrixPanel`). Catalog detail (`/inventory/products-catalog/[id]`) stays **setup / read-only** for live triad edit; ops edit at **`/inventory/stock-matrix/[id]`** (Cross Style B `allowed: false` → disabled ×). Legacy grid remains at `/inventory/stock-matrix/legacy` — do not extend.
 
 ---
 
 ## 0. How to use this doc
 
-1. Read **CLIENT-PLAN.md** for the target experience (do not expose migration language to the client).  
-2. Read **product-catalog** docs for parent / variant / matrix shell — stock binds live qty onto that matrix.  
-3. Implement **phases S1→S5** below.  
+1. Read **CLIENT-PLAN.md** for the product experience.  
+2. Read **product-catalog** docs for parent / variant / matrix shell.  
+3. For screen-level UX, prefer the **slice handoff** docs; this guide is the code map + rules.  
 4. **Reuse** PO / receive / open-power-lock / Confirm-only post — do not rewrite from scratch.  
-5. **Rebind** stock identity from legacy `lensType`+`lensId` to **variant + SPH + CYL** leaf (when wiring movements/PO — not by editing the old stock-matrix grid).  
-6. Follow `drishx-api-auth-audit`, `drishx-client-api`, `drishx-prisma`.  
-7. Never add a free-edit `quantity` field in UI. Stock moves only via audited events (CLIENT-PLAN §5).  
-8. Do **not** port Cross Style B or triad editing into legacy `/inventory/stock-matrix` — redirect/replace later if needed.
+5. Follow `drishx-api-auth-audit`, `drishx-client-api`, `drishx-prisma`.  
+6. Never add a free-edit `quantity` field in UI. Stock moves only via audited events (CLIENT-PLAN §5).  
+7. New work: extend catalog leaf FKs — do not revive legacy `lensType`+`lensId` as SoT.
 
 ---
 
@@ -41,76 +40,87 @@ LensFamily / Base / Material? / Index? / Coating? / Color? / Diameter? / Progres
            LensProductVariant             (sellable: range × axis? × ADD? × eye? · SKU)
                     │ 1 → many (lazy)
                     ▼
-           LensProductPower               (NEW — stock leaf)
+           LensProductPower               (stock leaf — shipped)
               @@unique([lensProductVariantId, sph, cyl])
               quantity, blockedQty, minStock, targetStock
                     │
         ┌───────────┼───────────┬──────────────┐
         ▼           ▼           ▼              ▼
-  StockMovement  ReorderRule  PO Line      StockAdjustment
-  (ledger)       (+ Run)      + Receipt    (controlled)
+  StockMovement  Reorder on   PO Line      CatalogStockAdjustment
+  (ledger)       LensProduct  + Receipt    + CheckSession
+                 Power        + OpenPOLock
 ```
+
+Also: **StorefrontCard** (+ pin/exclude overrides) for shop presentation — not stock qty.
 
 **Warehouse v1:** `warehouseCode = "MAIN"` (already on PO / receipt).
 
-**Lazy leaves:** Parent matrix renders every 0.25 cell covered by sibling variants (same `buildCatalogMatrix` coverage). Cross Style B: gap-fail cells stay on the sheet as `allowed: false` — no leaf, no triad edit. Missing `LensProductPower` on an allowed cell → display current `0`. Insert/update leaf on first adjustment, Confirm Receipt, or threshold/target save.
+**Lazy leaves:** Parent matrix renders every 0.25 cell covered by sibling variants (same `buildCatalogMatrix` coverage). Cross Style B: gap-fail cells stay on the sheet as `allowed: false` — no leaf, no triad edit. Missing `LensProductPower` on an allowed cell → display current `0`. Insert/update leaf on first adjustment, Confirm Receipt, threshold/target save, or sheet ensure-leaves.
 
 **Labels:** Resolve `variant → product` for parent attrs; use `variant.skuCode` / `name` + SPH/CYL (+ variant.axis / addition / eye) on PO, power-wise, and adjustment screens.
 
 ---
 
-## 2. What already exists (code map)
+## 2. What exists in code (shipped map)
 
-### 2.1 Catalog (keep — hub)
-
-| Area | Path |
-|------|------|
-| `LensProduct` + `LensProductVariant` + attributes | `prisma/schema.prisma`, seed `seed-lens-catalog-attributes.ts` |
-| Admin UI | `/inventory/attributes`, `/inventory/products-catalog`, `/new`, `/[id]`, `/variants/[id]` |
-| APIs | `/api/admin/catalog/attributes/*`, `/api/admin/catalog/power-ranges/*`, `/api/admin/catalog/lens-products/*` |
-| SKU / name | `app/lib/catalog/lens-product-sku.ts` |
-| Matrix shell | `app/lib/catalog/catalog-matrix.ts`, `CatalogMatrixPanel` — Current/Threshold/Target triad; Cross Style B (`allowed: false` → disabled ×); pass `editable` when rules API is live |
-| Client wrappers | `app/lib/admin-lens-catalog.ts` |
-
-### 2.2 Procurement / stock (reuse behaviour, rebind identity)
+### 2.1 Catalog + Storefront
 
 | Area | Path |
 |------|------|
-| PO UI | `app/(admin)/procurement/purchase-orders/` (+ `new`, `[id]`, `[id]/receive`) |
-| PO APIs | `app/api/procurement/purchase-orders/**` |
-| Receipts | `app/api/procurement/receipts/**`, confirm route |
-| Services | `app/lib/admin-procurement.ts`, `procurement-requests.ts`, `procurement-rules.ts`, `procurement-documents.ts`, `procurement-lens.ts` |
-| Reorder UI | `app/(admin)/inventory/power-wise-stock/page.tsx` |
-| Stock matrix (legacy — **leave alone** this phase) | `app/(admin)/inventory/stock-matrix/`, `app/lib/stock-matrix.ts` — not SoT; later redirect to catalog parent |
-| Stock Matrix | `app/(admin)/inventory/stock-matrix/` |
-| Requests queue | `app/(admin)/procurement/requests/` |
-| Order shortage queue | `app/(admin)/orders/procurement/` |
-| Suppliers | `app/(admin)/procurement/suppliers/` |
-| Stock post patterns | `app/lib/stock-intake.ts` (or confirm-receipt path) |
-| Prisma | `PurchaseOrder`, `PurchaseOrderLine`, `GoodsReceipt*`, `OpenPurchaseOrderPower`, `ReorderRule`, `ProcurementRequest`, `StockMovement` |
+| `LensProduct` + `LensProductVariant` + `LensProductPower` + attributes | `prisma/schema.prisma` |
+| Admin catalog UI | `/inventory/attributes`, `/inventory/products-catalog`, `/new`, `/[id]`, `/variants/[id]` |
+| Catalog APIs | `/api/admin/catalog/attributes/*`, `/api/admin/catalog/power-ranges/*`, `/api/admin/catalog/lens-products/*` |
+| Matrix shell | `app/lib/catalog/catalog-matrix.ts`, `CatalogMatrixPanel` |
+| Storefront Catalog UI | `/inventory/storefront-catalog` |
+| Storefront APIs | `/api/admin/storefront/**`, `/api/storefront/cards|products|facets` |
+| Storefront migrate | `app/lib/storefront/migrate-from-catalog-product-lines.ts`, `scripts/migrate-storefront-cards-from-legacy.ts` |
+| Shop browse | `drishx-web-app` + `drishx-mobile-app` → storefront APIs |
 
-### 2.3 Identity problem (why client rejected the old story)
+### 2.2 Stocks ops UI
 
-| Today | Target |
-|-------|--------|
-| PO line / reorder / movement / lock keyed by `lensType` + `lensId` (legacy lens tables) | Keyed by **`lensProductPowerId`** where leaf = **variant + sph + cyl** |
-| Stock matrix products = string-group of legacy leaves | Matrix = **`LensProduct`** parent detail (family sheets) |
-| Catalog matrix display-only | Same route / panel, **live** C / T / Target from leaves |
-| Flat “product = attrs + range + SKU” language | Parent attrs + **variants**; SKU on variant; stock on cell |
-| No first-class Stock Adjustment module | Controlled adjustment API + UI |
-| Modules feel scattered | Suite under catalog-centered navigation |
+| Area | Path |
+|------|------|
+| Stock Matrix hub + Run reorder | `app/(admin)/inventory/stock-matrix/page.tsx` |
+| Live triad matrix | `app/(admin)/inventory/stock-matrix/[id]/page.tsx` |
+| Power-wise (3-level + export) | `app/(admin)/inventory/power-wise-stock/**` |
+| Stock Dashboard | `app/(admin)/inventory/stock-dashboard/**` |
+| Stock Adjustments | `app/(admin)/inventory/stock-adjustments/**` |
+| Stock Checks + freeze cart | `app/(admin)/inventory/stock-checks/**`, `freeze-cart/page.tsx` |
+| Stock Transactions ledger | `app/(admin)/inventory/stock-transactions/page.tsx` |
+| Legacy grid (do not extend) | `app/(admin)/inventory/stock-matrix/legacy/` |
 
-**Keep:** Confirm-only stock post, open-PO power lock, bill+Excel receive, manual Run reorder, close-outstanding reasons, PO statuses, reorder math.
+### 2.3 Stock / procurement APIs & libs
 
-**Change:** Foreign keys / lookups / UI product pickers / matrix data source → variant leaf.
+| Area | Path |
+|------|------|
+| Power-wise / overview / matrix | `/api/admin/stock/power-wise/**`, `/api/admin/stock/overview`, powers/rules |
+| Adjustments + Check Excel | `/api/admin/stock/adjustments/**`, `/api/admin/stock/check-export/**`, check-sessions |
+| Sheet ensure leaves | `/api/admin/stock/sheet-leaves/ensure` |
+| Transactions | `/api/admin/stock/transactions` |
+| Reorder | `/api/admin/stock/reorder-check` |
+| PO / receipts / cart | `/api/procurement/**`, `app/(admin)/procurement/**` |
+| Supplier → catalog maps | `app/lib/supplier-catalog-map.ts`, `/api/procurement/suppliers/[id]/product-aliases/**`, `.../phrase-maps/**` — see [SUPPLIER-CATALOG-MAPPING.md](./SUPPLIER-CATALOG-MAPPING.md) |
+| Shared workbook | `app/lib/catalog/stock-matrix-workbook.ts`, `stock-check-count-export.ts` / import |
+| Position / rules | `app/lib/catalog/power-wise-stock*.ts`, `procurement-rules.ts` |
+| Sidebar | `components/admin-sidebar.tsx` — Stocks / Procurement / Inventory |
 
-**Do not:** Delete PO tables and rewrite from zero; do not free-edit `quantity`; do not invent a parent-only optical unique key that re-stores axis/ADD/eye.
+### 2.4 Identity (resolved)
+
+| Was (legacy) | Now (shipped) |
+|--------------|---------------|
+| `lensType` + `lensId` as stock SoT | **`lensProductPowerId`** = variant + sph + cyl |
+| String-group stock matrix | **`LensProduct`** parent Stock Matrix |
+| Display-only catalog matrix | Live C / T / Target on Stock Matrix `[id]` |
+| Flat product language | Parent attrs + **variants**; SKU on variant; stock on cell |
+| Scattered modules | Stocks / Procurement / Inventory nav |
+
+**Still dual-path where needed:** some order/shop flows may still touch legacy leaves until buy/detail cutover — keep bridges; do not invent a new parent-only optical unique key.
 
 ---
 
-## 3. Schema changes
+## 3. Schema (shipped — keep extending carefully)
 
-### 3.1 New: `LensProductPower` (name can vary; semantics fixed)
+### 3.1 `LensProductPower` (shipped — semantics fixed)
 
 ```prisma
 model LensProductPower {
@@ -141,27 +151,25 @@ model LensProductPower {
 
 Add `powers LensProductPower[]` on `LensProductVariant`.
 
-### 3.2 Rebind existing models (migrations)
+### 3.2 Related models (in schema)
 
-| Model | Change |
+| Model | Notes |
 |-------|--------|
-| `LensProductPower` | `preferredSupplierId` (optional default vendor), `minStock`, `targetStock`, `quantity`, `blockedQty`, `weightedAverageCost` |
-| `PurchaseOrderLine` | Add `lensProductVariantId`, `lensProductPowerId`, `sph`, `cyl` (as needed); stop requiring legacy ids once cut over |
-| `OpenPurchaseOrderPower` | PK / unique on `lensProductPowerId` instead of `lensType`+`lensId` |
+| `LensProductPower` | Also `preferredSupplierId`, `weightedAverageCost` |
+| `PurchaseOrderLine` | `lensProductVariantId`, `lensProductPowerId`, `sph`, `cyl` |
+| `OpenPurchaseOrderPower` | Lock by `lensProductPowerId` |
 | `GoodsReceiptLine` | Same leaf FK |
-| `ReorderRule` | Legacy-only (`lensType` + `lensId`); catalog threshold/target live directly on `LensProductPower` |
-| `ProcurementRequest` | Points at `lensProductPowerId` + `supplierId` (for supplier-grouped Procurement Cart) |
-| `StockMovement` | Prefer `lensProductPowerId`; keep legacy columns only if dual-writing |
-| `CatalogStockAdjustment` | id, publicId, `lensProductPowerId`, qtyBefore, countedQty, qtyDelta, qtyAfter, reasonCode, reasonText, submittedById, approvedById, status, timestamps |
-| `CatalogStockCheckSession` / `Line` | Session freeze + blind employee count (`systemQtyAtStart` stripped for `EMPLOYEE`) + Admin verify |
+| `ReorderRule` | Legacy-only (`lensType` + `lensId`); catalog threshold/target live on `LensProductPower` |
+| `ProcurementRequest` | `lensProductPowerId` + `supplierId` |
+| `StockMovement` | Prefer `lensProductPowerId`; legacy columns only if dual-writing |
+| `CatalogStockAdjustment` | Audited ± with reason |
+| `CatalogStockCheckSession` / `Line` | Freeze + count / verify |
 
-### 3.3 Greenfield stock
-
-No production data to migrate. Prefer:
+### 3.3 Leaf creation
 
 1. Create leaves under variants as ops use them (lazy).  
 2. Leave legacy lens `quantity` alone until shop cutover.  
-3. If a demo still needs shop orders: optional dual-write leaf ↔ legacy row via `legacyLensId`.
+3. Optional dual-write leaf ↔ legacy row via `legacyLensId` if shop still needs it.
 
 ### 3.4 Catalog attribute lock (hook)
 
@@ -169,74 +177,65 @@ When parent-attr edit is introduced: if any variant of the parent has related `L
 
 ---
 
-## 4. APIs (target + reuse)
+## 4. APIs (shipped + reuse)
 
-### 4.1 New / catalog-stock
+### 4.1 Catalog stock
 
-| Method | Path (proposed) | Purpose |
-|--------|-----------------|---------|
-| GET | `/api/admin/catalog/lens-products/:id/matrix` | Family sheets + cells: current, min, target (0 if no leaf); each cell must resolve covering `variantId` |
-| PATCH | `/api/admin/catalog/lens-products/:id/matrix/rules` | Bulk/single update min/target (upsert leaf by variantId+sph+cyl) |
-| GET | `/api/admin/stock/powers` | Power-wise list (includes 0-stock unstocked matrix cells by default) + filters (`q`, `familyCode`, `productId`, `shortageOnly`) |
-| GET | `/api/admin/stock/powers/:id` | Position: onHand, reserved, available, incoming |
-| GET | `/api/admin/stock/transactions` | Ledger |
-| POST | `/api/admin/stock/adjustments` | Controlled single or bulk (`items: [...]`) adjustment |
-| GET | `/api/admin/stock/adjustments` | History |
-| GET | `/api/admin/stock/overview` | Aggregates, `topShortages`, and per-parent `productCards` |
-| GET/PATCH | `/api/admin/stock/check-sessions/:id` & `/counts` | Blind employee count (`systemQtyAtStart` stripped for `EMPLOYEE`) + Admin verify |
-| GET/POST/PATCH | `/api/procurement/requests` | Procurement Cart: catalog batch add (`items: [...]`), bulk supplier/qty assignment, and supplier-grouped PO creation |
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET/PATCH | catalog lens-product matrix / rules routes | Family sheets + current/min/target; upsert leaf by variantId+sph+cyl |
+| GET | `/api/admin/stock/power-wise/products` (+ variants, matrix, export) | Power-wise + Dashboard drill data |
+| GET | `/api/admin/stock/powers` · `/powers/:id` · `/powers/:id/rules` | Leaf list / position / threshold-target |
+| GET | `/api/admin/stock/transactions` | Movement ledger |
+| POST/GET | `/api/admin/stock/adjustments` (+ import, sheet export) | Controlled adjust + Check workbook import |
+| GET | `/api/admin/stock/overview` | Dashboard KPIs / shortages / cards |
+| * | `/api/admin/stock/check-sessions/**` · `check-export/**` | Freeze / verify / Excel zip |
+| POST | `/api/admin/stock/reorder-check` | Manual Run reorder (§6.1) |
+| POST | `/api/admin/stock/sheet-leaves/ensure` | Materialize allowed leaves at qty 0 |
+| * | `/api/storefront/**` · `/api/admin/storefront/**` | Cards / membership / facets |
+| * | `/api/procurement/requests` · purchase-orders · receipts | Cart + PO + Confirm Receipt |
 
-Matrix GET should reuse / wrap `buildCatalogMatrix` coverage so SV/KT/V2 sheet layout stays identical to catalog placeholders.
+Matrix builders reuse `buildCatalogMatrix` so SV/KT/V2 sheet layout stays identical across Stock Matrix / Power-wise / Dashboard / Check / Adjustment.
 
-### 4.2 Existing procurement (extend, don’t fork)
+### 4.2 Procurement (do not fork)
 
-Keep `/api/procurement/purchase-orders/**` and `/api/procurement/receipts/**`.
-
-**Code changes inside:**
-
-- Create line / queue add: resolve variant + SPH/CYL → upsert `LensProductPower` → set FKs  
-- `OpenPurchaseOrderPower`: lock by `lensProductPowerId`  
-- Confirm Receipt: `quantity += accepted` on leaf; write `StockMovement` with new FK  
-- Reorder-check: rules + available/reserved/incoming from new leaves + open PO qty  
-
-Reorder-check route today: `app/api/inventory/reorder-check/route.ts`.
+- Lines / locks / receipt lines use `lensProductPowerId` (+ variant/sph/cyl as needed)  
+- Confirm Receipt: accepted qty only → leaf `quantity` + `StockMovement`  
+- Open PO lock prevents second requirement for the same leaf  
 
 ### 4.3 Client wrappers
 
-- Extend `admin-lens-catalog.ts` or add `admin-stock.ts`  
-- Reuse `admin-procurement.ts` with updated DTOs (variant SKU, parent attrs, SPH/CYL labels)
+- `app/lib/admin-stock.ts`, `admin-power-wise-stock.ts`, `admin-storefront.ts`, `admin-procurement.ts`, `admin-lens-catalog.ts`
 
 ---
 
-## 5. Admin UI changes & Navigation Structure
+## 5. Admin UI & navigation (shipped)
 
-Consolidate into a dedicated **Stock & Procurement** section in the admin sidebar:
+Sidebar groups in `components/admin-sidebar.tsx`:
 
-| Screen | Target Route | Action & Specifications |
-|--------|--------------|-------------------------|
-| **Stock Matrix** | `/inventory/stock-matrix` | **Product Card Browser**: Displays product cards (catalog parent level) with stock figures (on-hand, available, reserved, active shortages). Clicking a card navigates directly to that product's live **2D Excel matrix** (`/inventory/stock-matrix/[id]`). |
-| **Stock Matrix (Live)** | `/inventory/stock-matrix/[id]` | Dedicated operational 2D Excel matrix (`CatalogMatrixPanel`, `editable`) with bulk selection, bulk Threshold/Target, shortage highlights, and **Add to Cart**. (`/inventory/products-catalog/[id]` stays read-only.) |
-| **Power-wise Inventory** | `/inventory/power-wise-stock` | Searchable flat table listing all valid power leaves (SPH/CYL) for all catalog products (including 0-stock unstocked leaves). Row-level threshold/target editing, Add to Cart, + Run Reorder. |
-| **Stock Dashboard / Audit** | `/inventory/stock-dashboard` | High-level summary KPI cards (total on-hand, reserved, available, blocked, open PO) and top shortage alerts. |
-| **Stock Adjustments** | `/inventory/stock-adjustments` | Controlled single & bulk-queue ± adjustment with mandatory reason codes, negative available guard, and audit trail. |
-| **Stock Checks** | `/inventory/stock-checks` | Session-based physical counting with count freeze and blind employee submission. |
-| **Stock Transactions** | `/inventory/stock-transactions` | Immutable audit ledger of all stock movements. |
-| **Procurement Cart / Queue** | `/procurement/requests` | **Admin Purchase Cart**: Collects shortages from reorder runs, customer order backorders, and manual power picks across multiple products, grouped by **Supplier**, with one-click consolidated PO creation. |
-| **Purchase Orders** | `/procurement/purchase-orders` | Multi-product PO workflow (Draft → Approve → Sent → Receive with Excel reconciliation → Confirm Receipt). |
-| **Suppliers** | `/procurement/suppliers` | Vendor management and terms. |
+| Screen | Route | Spec |
+|--------|-------|------|
+| **Stock Dashboard** | `/inventory/stock-dashboard` | KPIs + Top shortage → Available-only matrix ([STOCK-DASHBOARD.md](./STOCK-DASHBOARD.md)) |
+| **Power-wise Inventory** | `/inventory/power-wise-stock` | 3-level read-only OH/R/Av/Bl + Excel/PDF ([POWER-WISE-INVENTORY.md](./POWER-WISE-INVENTORY.md)) |
+| **Stock Matrix** | `/inventory/stock-matrix` | Parent cards; **Run reorder**; Active shortages filter |
+| **Stock Matrix (live)** | `/inventory/stock-matrix/[id]` | Editable Current/Threshold/Target; bulk select; Add to Cart |
+| **Stock Adjustments** | `/inventory/stock-adjustments` | 3-level matrix edit + import ([STOCK-CHECK-ADJUSTMENT.md](./STOCK-CHECK-ADJUSTMENT.md)) |
+| **Stock Checks** | `/inventory/stock-checks` (+ `freeze-cart`) | Freeze cart + export/verify |
+| **Stock Transactions** | `/inventory/stock-transactions` | Movement ledger ([STOCK-TRANSACTIONS.md](./STOCK-TRANSACTIONS.md)) |
+| **Storefront Catalog** | `/inventory/storefront-catalog` | Filters + pin/exclude ([STOREFRONT-CATALOG-AND-NAV-SPLIT.md](./STOREFRONT-CATALOG-AND-NAV-SPLIT.md)) |
+| **Products & catalog** / **Attributes** | `/inventory/products-catalog`, `/inventory/attributes` | SoT create/edit |
+| **Procurement Cart** | `/procurement/requests` | Multi-product shortage cart → supplier PO |
+| **Purchase Orders** / **Suppliers** | `/procurement/purchase-orders`, `/procurement/suppliers` | Lifecycle + vendors |
 
-### 5.1 Power Matrix Integration (2D Excel Grid)
-- **Hub**: `/inventory/stock-matrix/[id]` (1-click from any product card in Stock Matrix; `/inventory/products-catalog/[id]` stays read-only).
-- **Behavior**: Renders `CatalogMatrixPanel` with live `Current / Threshold / Target` triad per cell.
-- **Unstocked Leaves**: Any valid cell with no database row must display `Current: 0` (never omitted from the grid).
-- **Bulk / Multi-cell Reordering**: Admin can toggle **Bulk select** to pick cells, rows, columns, or shortages on the sheet to bulk-set Threshold/Target or send into the Procurement Cart.
+### 5.1 Power matrix
+- Live triad on Stock Matrix `[id]` only; Products & catalog parent stays setup-oriented.  
+- Missing leaf → Current `0`. Cross gap-fail → ×.  
+- Bulk Threshold/Target + Add to Cart on Stock Matrix sheets.
 
-### 5.2 Procurement Cart Flow (Multi-Product Orders)
-- Instead of single-product PO creation, the Admin uses the **Procurement Cart / Shortage Queue** (`/procurement/requests`).
-- Collects power shortages from multiple products simultaneously (e.g. 15 Single Vision powers + 8 Blue Cut powers + 4 Progressive powers).
-- Groups lines by **Supplier** $\rightarrow$ generates a single comprehensive PO containing all selected products and powers.
+### 5.2 Procurement cart
+- Queue at `/procurement/requests`; group by supplier; one multi-line PO.
 
-**UI styles:** Match existing admin inventory / catalog patterns (`AdminPage`, brand card borders, `AdminSelect`, matrix panel). Do not invent a separate visual system.
+**UI styles:** `AdminPage`, brand tokens, `AdminSelect`, shared matrix panels — no separate visual system.
 
 ---
 
@@ -252,14 +251,14 @@ From RW-08 / CLIENT-PLAN — do not regress:
 6. Close outstanding with reason list.  
 7. Incoming = outstanding qty on open PO lines for that leaf.  
 8. Reorder math per **§6.1** (available + incoming; never double-count reserved).  
-9. Reject adjustments that would make available &lt; 0.  
+9. Reject adjustments that would make available < 0.  
 10. Stock check: Employee API must **not** return system qty; Admin verifies.  
 11. Open count session → **freeze** stock mutations on those leaves until complete.  
 12. Pick short → blocked/discrepancy until Admin adjusts.  
 13. Full audit on every stock-affecting mutation.  
 14. Two variants that cover similar powers remain **separate** leaves (keyed by `variantId`).
 
-Client follow-ons: [CLIENT-FOLLOW-ONS.md](./CLIENT-FOLLOW-ONS.md) — do not implement inside S1–S5 unless stock hooks only.
+Client follow-ons: [CLIENT-FOLLOW-ONS.md](./CLIENT-FOLLOW-ONS.md) — full order/returns/finance UX after stock.
 
 ### 6.1 Reorder calculation (implement exactly)
 
@@ -289,89 +288,52 @@ else:
   skip
 ```
 
-**Code touchpoints:** `procurement-rules.ts`, `reorder-check` route, `OpenPurchaseOrderPower` (rebind to `lensProductPowerId`), power-wise + Run reorder UI columns for incoming.
+**Code touchpoints:** `procurement-rules.ts`, `/api/admin/stock/reorder-check`, `OpenPurchaseOrderPower` (`lensProductPowerId`), Stock Matrix hub Run reorder + incoming on PO/cart UIs.
 
 ---
 
-## 7. Phases (implement in order)
+## 7. Phases (status)
 
-### S1 — Live matrix on `LensProduct` parent
+| Phase | Outcome | Status |
+|-------|---------|--------|
+| **S1** | Live Stock Matrix C/T/Target on `LensProductPower` | **Shipped** |
+| **S2** | Adjustments + movements + negative-available guard | **Shipped** |
+| **S2b** | Stock Check freeze cart + Excel roundtrip + verify | **Shipped** |
+| **S3** | PO / Confirm Receipt on catalog leaf | **Shipped** |
+| **S4** | Dashboard, Power-wise, reserved/blocked, Run reorder on Stock Matrix hub | **Shipped** |
+| **S5** | Reports + polish; pick-discrepancy blocked | **Mostly shipped** (continue as needed) |
+| — | Storefront Catalog + nav + shop browse | **Shipped** (buy/detail cutover = follow-on) |
 
-- Add `LensProductPower` migration (`variantId` + `sph` + `cyl`)  
-- GET matrix + PATCH rules (upsert leaf; reject `allowed: false` / cross gap-fail cells)  
-- Wire parent detail UI (`CatalogMatrixPanel` live values + `editable`) — shell + Cross Style B already exist  
-- Do **not** change legacy `/inventory/stock-matrix` in S1  
-
-**Done when:** Admin opens a catalog parent and sees real C/T/Target on family sheets; threshold/target save creates/updates leaf; disabled cross cells stay non-editable.
-
-### S2 — Stock Adjustment + movements + guards
-
-- `StockAdjustment` model + API + UI  
-- Post qty + `StockMovement` + audit  
-- Negative-available guard  
-- Reason codes: physical_mismatch, damaged, counting_error, wrong_entry, other  
-
-**Done when:** Adjustment changes current; appears in transactions; illegal −qty rejected.
-
-### S2b — Stock Check + freeze
-
-- Count session model (leaves, status, frozen leaf ids)  
-- Employee submit counted qty only (strip live qty from responses)  
-- Admin verify → create adjustment  
-- Block Confirm Receipt / other adjusts on frozen leaves  
-
-**Done when:** End-to-end count → verify → adjust → unfreeze.
-
-### S3 — Rebind PO + Confirm Receipt
-
-- Lines / locks / receipt lines use `lensProductPowerId` (+ variant/sph/cyl as needed)  
-- Accept/reject lines; only accepted updates on hand  
-- Dual-write to legacy **only** if still required for orders  
-
-**Done when:** PO → receive → confirm updates catalog stock leaf; open-PO lock works.
-
-### S4 — Overview, power-wise, reserved/blocked, Run reorder
-
-- ReorderRule on new leaf; reorder-check implements **§6.1**  
-- Show incoming; skip new requirement when open PO exists  
-- Overview + power-wise; pick-discrepancy → blocked  
-
-**Done when:** Example (available 10, incoming 10, open PO) creates no second PO and shows incoming; required formula matches CLIENT-PLAN.
-
-### S5 — Reports + polish
-
-- Stock reports on new movements  
-- Returns stock hooks use leaf id (full returns UX = follow-on)  
-- Hide legacy-only stock-matrix if replaced  
+**Optional next (not blocking client green-flag):** Transactions product-name column, Excel/PDF export, Operation Audit tab; Top selling dashboard data; further report polish.
 
 ---
 
 ## 8. Testing checklist
 
-- [ ] Matrix cell coverage matches catalog family sheets; missing leaf shows 0 current  
-- [ ] Leaf unique on `(variantId, sph, cyl)`; axis/ADD/eye not required on leaf row  
-- [ ] Cannot PATCH quantity directly via a public “set qty” admin field  
-- [ ] Adjustment: before/after + reason + actor; available cannot go negative  
-- [ ] Employee stock-check response has no system qty  
-- [ ] Frozen leaves reject concurrent stock posts  
-- [ ] Confirm Receipt posts accepted only; rejected stays out  
-- [ ] Confirm Receipt idempotent (`confirmationKey`)  
-- [ ] Second PO for same leaf while open → rejected  
-- [ ] Reorder: `required = max(0, target - available - incoming)` (+ unreserved shortage max); reserved not added again  
-- [ ] Open PO → no second requirement; API/UI returns **incoming**  
-- [ ] Two variants with overlapping numeric powers keep separate stock piles  
-- [ ] Legacy shop order path still works until explicit cutover  
+Regression checklist (client green-flagged current admin; keep green):
+
+- [x] Matrix cell coverage matches catalog family sheets; missing leaf shows 0 current  
+- [x] Leaf unique on `(variantId, sph, cyl)`; axis/ADD/eye not required on leaf row  
+- [x] Cannot PATCH quantity directly via a public “set qty” admin field  
+- [x] Adjustment: before/after + reason + actor; available cannot go negative  
+- [x] Frozen leaves reject concurrent stock posts  
+- [x] Confirm Receipt posts accepted only; rejected stays out  
+- [x] Confirm Receipt idempotent (`confirmationKey`)  
+- [x] Second PO for same leaf while open → rejected  
+- [x] Reorder: `required = max(0, target - available - incoming)` (+ unreserved shortage max); reserved not added again  
+- [x] Open PO → no second requirement; API/UI returns **incoming** where wired  
+- [x] Two variants with overlapping numeric powers keep separate stock piles  
+- [ ] Legacy shop order path still works until explicit cutover (monitor)  
+- [ ] Employee stock-check response has no system qty (where employee role used)
 
 ---
 
-## 9. Suggested PR order
+## 9. Follow-on work (optional)
 
-1. `LensProductPower` (variant+sph+cyl) + matrix GET/PATCH + parent detail UI (S1)  
-2. StockAdjustment + transactions + available guard (S2)  
-3. Stock Check session + freeze + employee/admin APIs (S2b)  
-4. PO/receipt/reorder FK rebind + confirm accepted-only (S3)  
-5. Overview / power-wise / reserved-blocked / Run reorder (S4)  
-6. Reports + cleanup (S5)  
+1. Transactions polish — product name, export, Operation Audit tab ([STOCK-TRANSACTIONS.md](./STOCK-TRANSACTIONS.md)).  
+2. Dashboard Top selling data (tab exists; API placeholder).  
+3. Reports / cleanup leftovers under S5.  
+4. Shop buy/detail/cart cutover to catalog leaves ([CLIENT-FOLLOW-ONS.md](./CLIENT-FOLLOW-ONS.md)).  
 
 ---
 
@@ -380,7 +342,7 @@ else:
 1. **Reserved (resolved):** Derived from open `Order` and `WholesaleOrderLineItem` rows via `getCatalogReservedForPowers` in `app/lib/catalog/catalog-stock-position.ts`.
 2. **Dual-write (resolved):** Default `false` in `receiveCatalogStockLine` (`catalog-stock-receive.ts`).
 3. **Freeze granularity (resolved):** Scoped to the leaves listed on the `CatalogStockCheckSession` (`CatalogStockCheckLine`).
-4. Deprecate `/inventory/stock-matrix` vs keep as product list facade.  
-5. When shop/cart switch to `lensProductPowerId` (separate cutover RW).  
+4. **Stock Matrix hub (resolved):** `/inventory/stock-matrix` is the catalog parent card facade; live triad at `/inventory/stock-matrix/[id]`; legacy under `/legacy`.  
+5. When shop/cart switch fully to `lensProductPowerId` (separate cutover).  
 6. Order/returns/WAC follow-ons — see CLIENT-FOLLOW-ONS.md.  
 7. Matrix cell → covering variant resolution when UI paints parent sheets (must pick the variant that owns the cell for live qty).

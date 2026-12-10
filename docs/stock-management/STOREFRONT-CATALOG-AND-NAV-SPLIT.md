@@ -1,7 +1,7 @@
 # Storefront Catalog + sidebar nav split
 
 **Document type:** Implementation handoff for engineers  
-**Status:** Done (Nov 2026) — hybrid filters + pin/exclude; admin Levels 1–3; web/mobile Level 2+3 browse on storefront APIs (buy/detail/cart remain legacy follow-up)  
+**Status:** Done (shipped / client green-flag Mar 2026) — hybrid filters + pin/exclude; admin Levels 1–3; legacy→StorefrontCard migrate applied; web/mobile Level 2+3 browse on storefront APIs (buy/detail/cart remain legacy follow-up)  
 **Primary surface:** Admin panel + **customer-facing shop** (what optical-shop customers see)  
 **Repos (all three — not admin-only):**
 

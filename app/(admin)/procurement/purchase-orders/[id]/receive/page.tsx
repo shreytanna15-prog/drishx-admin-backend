@@ -28,6 +28,13 @@ import {
   patchGoodsReceipt,
   type GoodsReceiptDetail,
 } from "@/app/lib/admin-goods-receipts";
+import {
+  mapOrIgnoreTitle,
+  searchCatalogMapVariants,
+  searchMapVariants,
+  type AdminAttributeCandidate,
+  type AdminMapVariant,
+} from "@/app/lib/admin-supplier-catalog-map";
 import { cn } from "@/lib/utils";
 
 type Step = "upload" | "reconcile" | "confirm";
@@ -56,12 +63,114 @@ export default function ReceiveGoodsPage() {
   const [confirmError, setConfirmError] = useState("");
   /** One idempotency key per receipt: retries after a network error re-use it. */
   const confirmKeyRef = useRef<{ receiptId: string; key: string } | null>(null);
+  const [mapTitle, setMapTitle] = useState<string | null>(null);
+  const [mapQ, setMapQ] = useState("");
+  const [mapHits, setMapHits] = useState<AdminMapVariant[]>([]);
+  const [mapBusy, setMapBusy] = useState(false);
+  const [mapNote, setMapNote] = useState("");
 
   const filteredLines = useMemo(() => {
     const lines = receipt?.lines ?? [];
     if (tab === "ALL") return lines;
     return lines.filter((l) => l.lineStatus === tab);
   }, [receipt, tab]);
+
+  const supplierIdForMaps =
+    receipt?.supplierId || receipt?.purchaseOrder?.supplier?.id || null;
+
+  async function searchInlineVariants() {
+    if (!supplierIdForMaps || !mapQ.trim()) return;
+    setMapBusy(true);
+    setError("");
+    try {
+      const res = await searchMapVariants(supplierIdForMaps, {
+        q: mapQ.trim(),
+        pageSize: 12,
+      });
+      setMapHits(res.items);
+    } catch (err) {
+      setError(err instanceof AdminApiError ? err.message : "Variant search failed.");
+    } finally {
+      setMapBusy(false);
+    }
+  }
+
+  async function applyInlineMap(
+    variant: AdminMapVariant | AdminAttributeCandidate,
+    titleOverride?: string
+  ) {
+    const title = (titleOverride ?? mapTitle)?.trim();
+    if (!supplierIdForMaps || !title) return;
+    const variantId =
+      "lensProductVariantId" in variant ? variant.lensProductVariantId : variant.id;
+    const skuCode = variant.skuCode;
+    setMapBusy(true);
+    setError("");
+    setMapNote("");
+    try {
+      await mapOrIgnoreTitle(supplierIdForMaps, {
+        action: "map",
+        externalName: title,
+        lensProductVariantId: variantId,
+        lensProductId: variant.productId,
+      });
+      setMapNote(
+        `Mapped “${title}” → ${skuCode}. Discard this draft and re-upload Excel to re-resolve.`
+      );
+      setReceipt((prev) =>
+        prev
+          ? {
+              ...prev,
+              unmatchedProductTitles: (prev.unmatchedProductTitles ?? []).filter(
+                (u) => (u.externalName ?? "") !== title
+              ),
+            }
+          : prev
+      );
+      setMapTitle(null);
+      setMapHits([]);
+      setMapQ("");
+    } catch (err) {
+      setError(err instanceof AdminApiError ? err.message : "Map failed.");
+    } finally {
+      setMapBusy(false);
+    }
+  }
+
+  async function applyInlineIgnore(title: string) {
+    if (!supplierIdForMaps) return;
+    setMapBusy(true);
+    setError("");
+    setMapNote("");
+    try {
+      await mapOrIgnoreTitle(supplierIdForMaps, {
+        action: "ignore",
+        externalName: title,
+      });
+      setMapNote(
+        `Ignored “${title}”. Discard this draft and re-upload Excel so the row is excluded from stock.`
+      );
+      setReceipt((prev) =>
+        prev
+          ? {
+              ...prev,
+              unmatchedProductTitles: (prev.unmatchedProductTitles ?? []).filter(
+                (u) => (u.externalName ?? "") !== title
+              ),
+            }
+          : prev
+      );
+      if (mapTitle === title) {
+        setMapTitle(null);
+        setMapHits([]);
+        setMapQ("");
+      }
+    } catch (err) {
+      setError(err instanceof AdminApiError ? err.message : "Ignore failed.");
+    } finally {
+      setMapBusy(false);
+    }
+  }
 
   async function uploadAndValidate() {
     if (!excelFile || !billFile) {
@@ -83,7 +192,11 @@ export default function ReceiveGoodsPage() {
       );
       form.set("billSummaries", JSON.stringify(billRows));
       const res = await createDraftReceiptMultipart(poId, form);
-      setReceipt(res.receipt);
+      setReceipt({
+        ...res.receipt,
+        unmatchedProductTitles:
+          res.unmatchedProductTitles ?? res.receipt.unmatchedProductTitles ?? [],
+      });
       setStep("reconcile");
     } catch (err) {
       setError(err instanceof AdminApiError ? err.message : "Upload failed.");
@@ -254,9 +367,9 @@ export default function ReceiveGoodsPage() {
                 onChange={(e) => setExcelFile(e.target.files?.[0] ?? null)}
               />
               <span className="text-xs text-(--brand-text-muted)">
-                Columns: lensProductPowerId, quantity for catalog stock (or
-                lensType, lensId, quantity for legacy stock). Optional: product,
-                range, power, damaged.
+                Identity: lensProductPowerId, or skuCode+sph+cyl, or product+sph+cyl
+                (supplier title via Product maps), or legacy lensType+lensId.
+                Optional: range, power, damaged.
               </span>
             </label>
             <label className="block space-y-1.5 text-sm">
@@ -351,6 +464,196 @@ export default function ReceiveGoodsPage() {
 
       {step === "reconcile" && receipt ? (
         <div className="space-y-4">
+          {(receipt.unmatchedProductTitles?.length ?? 0) > 0 ||
+          receipt.confirmBlockers.some((b) =>
+            b.toLowerCase().includes("not mapped")
+          ) ? (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
+              <div className="mb-2 flex flex-wrap items-start gap-2">
+                <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                <div>
+                  <p className="font-semibold">
+                    Unmapped supplier product titles
+                  </p>
+                  <p className="mt-1 text-xs opacity-90">
+                    Attribute candidates appear below when phrase maps match.
+                    Confirm writes their name ↔ our variant (no auto stock). After
+                    mapping, discard this draft and re-upload Excel to re-resolve.
+                  </p>
+                </div>
+              </div>
+              {mapNote ? (
+                <p className="mb-2 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100">
+                  {mapNote}
+                </p>
+              ) : null}
+              <ul className="mt-2 space-y-2 text-xs">
+                {(receipt.unmatchedProductTitles ?? [])
+                  .slice(0, 12)
+                  .map((u, i) => {
+                    const title = u.externalName ?? "";
+                    const open = mapTitle === title && Boolean(title);
+                    return (
+                      <li
+                        key={`${title || "row"}-${i}`}
+                        className="rounded-md border border-amber-200/80 bg-white/60 px-2 py-2 dark:border-amber-900 dark:bg-black/20"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium">
+                            {title || "(blank title)"}
+                          </span>
+                          {u.unknownTokens?.length ? (
+                            <span className="opacity-80">
+                              Unknown: {u.unknownTokens.join(", ")}
+                            </span>
+                          ) : null}
+                          {supplierIdForMaps && title ? (
+                            <span className="ml-auto flex gap-1">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={mapBusy}
+                                onClick={() => {
+                                  setMapTitle(title);
+                                  setMapQ(title);
+                                  setMapHits([]);
+                                  if (supplierIdForMaps) {
+                                    void searchCatalogMapVariants({
+                                      title,
+                                      supplierId: supplierIdForMaps,
+                                      limit: 5,
+                                    }).then((res) => {
+                                      setMapHits(
+                                        (res.candidates ?? []).map((c) => ({
+                                          id: c.lensProductVariantId,
+                                          skuCode: c.skuCode,
+                                          name: `${c.productLabel} / ${c.variantName}`,
+                                          productId: c.productId,
+                                          productLabel: c.productLabel,
+                                          score: c.score,
+                                        }))
+                                      );
+                                    });
+                                  }
+                                }}
+                              >
+                                Candidates
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                disabled={mapBusy}
+                                onClick={() => void applyInlineIgnore(title)}
+                              >
+                                Ignore
+                              </Button>
+                            </span>
+                          ) : null}
+                        </div>
+                        {(u.candidates?.length ?? 0) > 0 && !open ? (
+                          <ul className="mt-2 space-y-1 border-t border-amber-200/60 pt-2 dark:border-amber-900">
+                            {(u.candidates ?? []).slice(0, 5).map((c) => (
+                              <li
+                                key={c.lensProductVariantId}
+                                className="flex flex-wrap items-center justify-between gap-2"
+                              >
+                                <div>
+                                  <div>{c.productLabel}</div>
+                                  <div className="opacity-80">
+                                    {c.variantName} ·{" "}
+                                    <span className="font-mono">{c.skuCode}</span>
+                                  </div>
+                                </div>
+                                {supplierIdForMaps ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    disabled={mapBusy}
+                                    onClick={() => void applyInlineMap(c, title)}
+                                  >
+                                    Confirm
+                                  </Button>
+                                ) : null}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
+                        {open ? (
+                          <div className="mt-2 space-y-2 border-t border-amber-200/60 pt-2 dark:border-amber-900">
+                            <div className="flex flex-wrap gap-2">
+                              <Input
+                                value={mapQ}
+                                onChange={(e) => setMapQ(e.target.value)}
+                                placeholder="Override: search catalog SKU / name"
+                                className="h-8 max-w-xs bg-white text-xs dark:bg-transparent"
+                              />
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={mapBusy || !mapQ.trim()}
+                                onClick={() => void searchInlineVariants()}
+                              >
+                                {mapBusy ? (
+                                  <Loader2 className="size-3 animate-spin" />
+                                ) : null}
+                                Search
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => {
+                                  setMapTitle(null);
+                                  setMapHits([]);
+                                }}
+                              >
+                                Cancel
+                              </Button>
+                            </div>
+                            {mapHits.length > 0 ? (
+                              <ul className="max-h-40 space-y-1 overflow-y-auto">
+                                {mapHits.map((v) => (
+                                  <li key={v.id}>
+                                    <button
+                                      type="button"
+                                      className="w-full rounded px-2 py-1 text-left hover:bg-amber-100 dark:hover:bg-amber-900/40"
+                                      onClick={() => void applyInlineMap(v)}
+                                      disabled={mapBusy}
+                                    >
+                                      <span className="font-mono">{v.skuCode}</span>
+                                      <span className="ml-2 opacity-80">
+                                        {v.productLabel || v.name}
+                                      </span>
+                                    </button>
+                                  </li>
+                                ))}
+                              </ul>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+              </ul>
+              {supplierIdForMaps ? (
+                <div className="mt-3">
+                  <Button variant="outline" size="sm" asChild>
+                    <Link
+                      href={`/procurement/catalog-maps?supplierId=${encodeURIComponent(
+                        supplierIdForMaps
+                      )}`}
+                      target="_blank"
+                    >
+                      Open Catalog maps
+                    </Link>
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
           <div className="flex flex-wrap gap-2">
             {["ALL", "MATCHED", "SHORT", "EXTRA", "INVALID", "DAMAGED"].map(
               (t) => (

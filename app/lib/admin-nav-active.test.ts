@@ -79,6 +79,7 @@ describe("resolveActiveTitle", () => {
 describe("RW-08 Phase C nav entries", () => {
   it("activates Stock Matrix, Suppliers and Reorder Rules", () => {
     assert.equal(resolveActiveTitle("/inventory/stock-matrix"), "Stock Matrix");
+    assert.equal(resolveActiveTitle("/procurement/catalog-maps"), "Catalog maps");
     assert.equal(resolveActiveTitle("/procurement/suppliers"), "Suppliers");
     assert.equal(resolveActiveTitle("/inventory/power-wise-stock"), "Power-wise Inventory");
     assert.equal(resolveActiveTitle("/inventory/stock-dashboard"), "Stock Dashboard / Audit");

@@ -10,6 +10,10 @@ export type GoodsReceiptLine = {
   purchaseOrderLineId: string | null;
   lensType: string | null;
   lensId: string | null;
+  lensProductVariantId?: string | null;
+  lensProductPowerId?: string | null;
+  sph?: number | null;
+  cyl?: number | null;
   productLabel: string | null;
   rangeLabel: string | null;
   powerLabel: string | null;
@@ -25,6 +29,29 @@ export type GoodsReceiptLine = {
   actionCode: string | null;
 };
 
+export type UnmatchedProductTitle = {
+  rowNumber?: number;
+  lineId?: string;
+  externalName: string | null;
+  reason: string;
+  candidates?: Array<{
+    lensProductVariantId: string;
+    productId: string;
+    productLabel: string;
+    variantName: string;
+    skuCode: string;
+    score: number;
+    matchedPhrases: string[];
+  }>;
+  unknownTokens?: string[];
+  matchedPhrases?: Array<{
+    phrase: string;
+    targetType: string;
+    targetId: string;
+    tagCode?: string | null;
+  }>;
+};
+
 export type GoodsReceiptDetail = {
   id: string;
   publicId: string;
@@ -37,6 +64,7 @@ export type GoodsReceiptDetail = {
     supplier: { id: string; name: string } | null;
   };
   warehouseCode: string;
+  supplierId?: string | null;
   courier: string | null;
   awb: string | null;
   billFileName: string | null;
@@ -62,6 +90,7 @@ export type GoodsReceiptDetail = {
   };
   confirmBlockers: string[];
   canConfirm: boolean;
+  unmatchedProductTitles?: UnmatchedProductTitle[];
 };
 
 export const LINE_STATUS_CLASS: Record<string, string> = {
@@ -119,7 +148,10 @@ export async function createDraftReceiptMultipart(
       data && typeof data === "object" ? data : {}
     );
   }
-  return data as { receipt: GoodsReceiptDetail };
+  return data as {
+    receipt: GoodsReceiptDetail;
+    unmatchedProductTitles?: UnmatchedProductTitle[];
+  };
 }
 
 export async function fetchGoodsReceipt(id: string) {

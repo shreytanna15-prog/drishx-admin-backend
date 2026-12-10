@@ -34,7 +34,7 @@ export async function POST(
       actor,
       request: buildAuditRequestContext(req),
     });
-    return NextResponse.json({ receipt: serializeGoodsReceipt(confirmed) });
+    return NextResponse.json({ receipt: await serializeGoodsReceipt(confirmed) });
   } catch (error) {
     if (error instanceof GoodsReceiptError) {
       return NextResponse.json(
