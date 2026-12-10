@@ -2,20 +2,24 @@
 
 **Document type:** Stock + purchase order plan  
 **Surface:** Admin panel (primary)  
-**Depends on:** [Product catalog](../product-catalog/CLIENT-PLAN.md) — **parent + variants + family power matrix** (locked Nov 2026)  
-**Related (later modules):** [CLIENT-FOLLOW-ONS.md](./CLIENT-FOLLOW-ONS.md)
+**Status:** Synced to **shipped admin code** (client green-flag Mar 2026). Residual polish (e.g. Transactions Audit tab / export) can follow without reopening identity.  
+**Depends on:** [Product catalog](../product-catalog/CLIENT-PLAN.md) — **parent + variants + family power matrix**  
+**Related (later modules):** [CLIENT-FOLLOW-ONS.md](./CLIENT-FOLLOW-ONS.md)  
+**Detailed screen specs:** slice docs in this folder (Storefront, Power-wise, Dashboard, Check/Adjustment, Transactions)
 
-This plan describes the **finished** stock and procurement experience.  
+This plan describes the **finished** stock and procurement experience as implemented.  
 **Product catalog** defines parents, variants (SKU / name / price), and the power matrix layout.  
-**Stock** puts live quantity on each **matrix cell** — the deepest pin-point under a variant.
+**Stock** puts live quantity on each **matrix cell** — the deepest pin-point under a variant.  
+**Storefront Catalog** (under Inventory) is merchandising only — customer shop cards — not stock qty.
 
-### What we build on (locked Nov 2026)
+### What we build on (locked)
 
 | Layer | Meaning |
 |-------|---------|
-| Product master + matrix layout | The **new** Products & catalog (parent + power-range variants + family sheets) |
-| Live Current / Threshold / Target | The **same** matrix on the parent product screen — stock makes Threshold and Target **editable** (Current stays read-only) |
+| Product master + matrix layout | Products & catalog (parent + power-range variants + family sheets) |
+| Live Current / Threshold / Target | **Stock Matrix** hub + `/inventory/stock-matrix/[id]` — Threshold and Target **editable** (Current stays read-only). Products & catalog parent detail stays setup / read-only for stock. |
 | Where quantity lives | One stock cell = **this variant + this SPH + this CYL** |
+| Merchandising cards | **Storefront Catalog** — attribute filters + pin/exclude over `LensProduct` parents; shop browse on web/mobile |
 
 Older separate stock grids and old lens product lists are **not** the design for new work. The **cross power** rule (full +SPH / −CYL grid; invalid cells shown as disabled ×) is already on the catalog matrix and carries into stock automatically.
 
@@ -33,9 +37,9 @@ Older separate stock grids and old lens product lists are **not** the design for
 4. Run **purchase orders** from reorder needs through receive → confirm → close — always against that same deepest leaf.
 5. Track **on hand, reserved, available, blocked** clearly; prevent invalid negative available.
 6. Keep a **full audit trail** for every stock change.
-7. Give Admin a clear **Stock Management** area (overview, power-wise list, transactions, receipts, adjustments, stock check, reorder, reports).
+7. Give Admin a clear **Stocks / Procurement / Inventory** area (dashboard, power-wise, stock matrix + Run reorder, transactions, receipts, adjustments, stock check, storefront, reports).
 
-Shop / mobile order cutover to the new stock leaves can follow once admin stock is stable.
+Shop / mobile **browse** already uses Storefront cards; buy/detail/cart on new stock leaves can follow ([CLIENT-FOLLOW-ONS.md](./CLIENT-FOLLOW-ONS.md)).
 
 ---
 
@@ -47,17 +51,19 @@ Shop / mobile order cutover to the new stock leaves can follow once admin stock 
 
 ### In scope
 
-- Live **parent matrix** (same family-aware sheets as catalog): Current / Threshold / Target per cell (Current not free-edited)  
+- Live **Stock Matrix** (same family-aware sheets as catalog): Current / Threshold / Target per cell (Current not free-edited); hub **Run reorder**  
 - **Stock leaf** per variant × SPH × CYL (lazy: cell can show 0 until first receipt or adjustment)  
-- **Stock Overview**, **Power-wise Inventory**, **Stock Transactions**  
+- **Power-wise Inventory** (3-level read-only On-hand / Reserved / Available / Blocked + Excel/PDF)  
+- **Stock Dashboard** (KPI cards + top-shortage drill → Available-only matrix)  
+- **Storefront Catalog** (customer-facing cards; hybrid filters + pin/exclude)  
 - **Purchase Orders** (create → review → approve → sent → receive → confirm → close)  
 - **Purchase Receipts** (import receipt Excel + bill → side-by-side vs PO → summary short/extra → Confirm posts accepted qty to sellable stock)  
-- **Stock Adjustments** (Admin corrections + bulk where provisioned)  
-- **Physical stock check** (Employee counts → Admin verifies → adjustment)  
+- **Stock Adjustments** (matrix browse + single/bulk cell edit + Excel import of Check workbook)  
+- **Physical stock check** (sheet freeze cart → export Available/Counted → staff count → import on Adjustment)  
 - **Count freeze** on leaves in an open count session  
 - **Reserved / available / blocked**; pack deduct; reserve/release; return/reversal stock effects; pick-short discrepancy  
 - **Stock Transactions** ledger covering receipt, pack, reserve/release, adjustment, return/reversal  
-- **Reorder Rules** + manual **Run reorder** → consolidated queue → PO (available stock only)  
+- **Reorder Rules** + manual **Run reorder** (Stock Matrix hub) → consolidated queue → PO (available stock only)  
 - Single warehouse (**Main**) for v1  
 - Stock **reports** (movement, shortages, discrepancies)  
 - **Audit trail** on every stock-affecting action  
@@ -76,7 +82,8 @@ Shop / mobile order cutover to the new stock leaves can follow once admin stock 
 - Detailed live vs non-live shop checkout policy (Orders)  
 - Customer website / mobile rewrite to new leaves  
 - Auto-creating a PO without Admin approve  
-- Redesigning or extending the **older** separate stock grid screens — new work uses only the **Products & catalog → parent** matrix
+- Redesigning legacy `/inventory/stock-matrix/legacy` — ops use **Stock Matrix** on catalog parents only  
+- Full **Operation Audit** tab / ledger Excel export polish (optional next; ledger already ships)
 
 ---
 
@@ -137,34 +144,36 @@ The variant already carries axis, ADD, eye, and the power range. Pinning **varia
 
 ## 4. Stock Management & Procurement modules
 
-The modules are organized under a dedicated **Stock & Procurement** section in the admin panel:
+Admin sidebar groups: **Stocks** · **Procurement** · **Inventory**.
 
-| #   | Module                     | What Admin / staff does                                                                                             |
-| --- | -------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| 1   | **Stock Overview**         | **Product Card Browser**: Cards with live stock metrics (on-hand, available, shortages). Clicking opens that product's full **2D Excel matrix**. |
-| 2   | **Power-wise Inventory**   | Searchable flat table for every power leaf (SPH/CYL) across all products, including items with 0 stock.             |
-| 3   | **Stock Dashboard / Audit**| KPI dashboard (total physical on-hand, reserved, blocked, top shortage alerts).                                     |
-| 4   | **Stock Adjustments**      | Controlled ± corrections (damaged, lost, physical mismatch) with mandatory audit reasons.                           |
-| 5   | **Stock Checks**           | Physical count sessions with count freeze & blind employee counting.                                                |
-| 6   | **Stock Transactions**     | Comprehensive ledger of all movements (receipt, pack, adjustment, reserve, return).                                 |
-| 7   | **Procurement Cart / Queue**| **Admin Purchase Cart**: Consolidates shortages and manual power picks across multiple products into supplier draft POs. |
-| 8   | **Purchase Orders**        | Vendor PO lifecycle (Create → Approve → Sent → Receive → Confirm Receipt).                                          |
-| 9   | **Suppliers**              | Supplier management, payment terms, and vendor catalog contacts.                                                    |
-| 10  | **Stock Reports**          | Movement, shortages, and aging reports.                                                                             |
+| #   | Module                     | Nav group | What Admin / staff does |
+| --- | -------------------------- | --------- | ----------------------- |
+| 1   | **Stock Matrix**           | Stocks | Parent **product cards** with live on-hand / available / reserved / active shortages. Opens that parent's live **2D Excel matrix** (Current / Threshold / Target). Hub hosts **Run reorder** and Active-shortages filter. |
+| 2   | **Power-wise Inventory**   | Stocks | 3-level browse: stock parent cards → range+axis sheets → read-only **On-hand / Reserved / Available / Blocked** (`OH / R / Av / Bl`) + Excel/PDF. Not for Threshold/Target edit. |
+| 3   | **Stock Dashboard**        | Stocks | KPI cards + **Top shortage** table (Top selling tab placeholder). Drill → Available-only matrix. |
+| 4   | **Stock Adjustments**      | Stocks | Same find-flow as Check: filter → parent → sheets → matrix. Edit on-hand (single / bulk) with reason; import Stock Check Excel. |
+| 5   | **Stock Checks**           | Stocks | Freeze cart (sheet-scoped) → export Available/Counted workbook → staff fills Counted → verify / import on Adjustment. |
+| 6   | **Stock Transactions**     | Stocks | Ledger of catalog movements (type / date / SKU filters). |
+| 7   | **Storefront Catalog**     | Inventory | Customer-facing cards (filters + pin/exclude). Not stock qty. |
+| 8   | **Products & catalog** / **Attributes** | Inventory | Create/edit parents, variants, attribute masters (SoT). |
+| 9   | **Procurement Cart / Queue**| Procurement | Consolidates shortages and manual power picks into supplier draft POs. |
+| 10  | **Purchase Orders**        | Procurement | Vendor PO lifecycle (Create → Approve → Sent → Receive → Confirm Receipt). |
+| 11  | **Suppliers**              | Procurement | Supplier management, payment terms, vendor contacts, and **product title → catalog maps** (see [SUPPLIER-CATALOG-MAPPING.md](./SUPPLIER-CATALOG-MAPPING.md)). |
+| 12  | **Stock Reports**          | (as provisioned) | Movement, shortages, and aging reports. |
 
 ---
 
-### 4.1 Stock Overview: Product Cards & 2D Matrix Entry
+### 4.1 Stock Matrix: Product Cards & 2D Matrix Entry
 
-Rather than an isolated grid tool or a plain table, **Stock Overview** serves as the operational stock catalog:
-1. **Product Cards**:
-   - Each card represents a catalog parent (e.g. *Single Vision 1.56 Blue Cut*).
-   - Prominently displays real-time stock metrics: **Total On Hand**, **Total Available**, **Reserved**, and **Active Shortages** count.
-2. **One-Click Matrix Drilldown**:
-   - Clicking any product card opens the **Live Power Matrix** (Excel view) for that specific product family.
-   - Every single cell in the grid displays the **3 values**: **Current / Threshold / Target**.
-   - If a cell has never been stocked or adjusted, it displays `Current: 0` (never omitted from the sheet).
-   - Admin can view, edit Threshold/Target rules across powers, or trigger replenishment directly from the matrix.
+**Stock Matrix** is the operational stock hub (not Storefront merchandising):
+1. **Product Cards** (`/inventory/stock-matrix`):
+   - Each card = catalog parent (e.g. *Single Vision 1.56 Blue Cut*).
+   - Live metrics: **Total On Hand**, **Total Available**, **Reserved**, **Active Shortages**.
+   - Hub actions: **Run reorder** (confirm dialog) and Active-shortages-only filter.
+2. **One-Click Matrix Drilldown** (`/inventory/stock-matrix/[id]`):
+   - Live **Current / Threshold / Target** per cell; bulk select for Threshold/Target; Add to Cart into Procurement Cart.
+   - Never-stocked valid cells show **Current: 0** (never omitted).
+   - Cross `allowed: false` cells stay disabled ×.
 
 ### 4.2 Procurement Cart: Multi-Product Purchase Creation
 
@@ -249,24 +258,21 @@ Wrong-power correction is still an audited adjustment (correct the wrong leaf an
 
 **Bulk adjustment:** allowed through procurement receive (many leaves) and through manual adjustment **with proper provisioning** — never a free spreadsheet overwrite of live qty without reason.
 
-### 5.3 Physical stock check (Employee → Admin)
+### 5.3 Physical stock check (freeze cart → Excel → Adjustment)
+
+Shipped admin flow (see [STOCK-CHECK-ADJUSTMENT.md](./STOCK-CHECK-ADJUSTMENT.md)):
 
 ```
-Admin starts count session for product / leaves
-    → Those leaves are FROZEN (no other stock changes)
-    → Employee fills COUNTED quantity only
-       (Employee must NOT see live / system stock)
-    → Employee submits
-    → Admin verifies
-    → Difference becomes stock adjustment
-    → Session completes → freeze lifted
+Admin stages range+axis sheets in Freeze cart
+    → Freeze creates OPEN session(s) for those sheet leaves
+    → Export shared Available / Counted workbook (Excel; PDF companion)
+    → Staff fills Counted offline (Available is the live reference column)
+    → Admin verifies / completes freeze
+    → Import workbook on Stock Adjustment (sheet-scoped) → diffs become audited adjustments
+    → Session RESOLVING → VERIFIED (or CANCELLED)
 ```
 
-
-| Role     | Can see system qty | Can enter counted qty | Applies adjustment |
-| -------- | ------------------ | --------------------- | ------------------ |
-| Employee | **No**             | Yes                   | No                 |
-| Admin    | Yes                | Yes (if needed)       | Yes (after verify) |
+Blind employee API (no system qty in employee responses) remains part of the rules where that role is used. Matrix Check UI shows Available + blank Counted for the export roundtrip.
 
 
 ---
@@ -330,7 +336,7 @@ During an open **stock check** for selected leaves:
 
 ## 7. Product matrix (live stock)
 
-**Where:** **Products & catalog → open a parent product** (same matrix Admin already sees in catalog — not a different stock-only screen).
+**Where:** **Stock Matrix → open a parent** (`/inventory/stock-matrix/[id]`). Same family-aware sheets as Products & catalog. Catalog parent detail stays **setup / read-only** for live triad editing.
 
 **Header:** Parent attribute summary (Family · Base · Material? · Index? · Coating? · Color? · Diameter? · Progressive type?) + list/summary of variants (SKU / range / axis / ADD / eye). Parent has **no** single SKU.
 
@@ -472,7 +478,7 @@ required = max(0, target − available − incoming)
 
 Select stock leaves (via parent matrix and/or variant SKU + power) → Review → Approve; Receive → Upload → Validate → Reconcile → Confirm.  
 Receive must support accept/reject for short, extra, and power mismatch lines.  
-Reorder / power-wise screens show **on hand, reserved, blocked, available, incoming, threshold, target** plus catalog labels (parent attrs, variant SKU, SPH/CYL, axis/ADD/eye).
+Stock Matrix shows **Current / Threshold / Target**; Power-wise shows **on hand / reserved / available / blocked**; PO / cart screens show incoming + catalog labels (parent attrs, variant SKU, SPH/CYL, axis/ADD/eye).
 
 ---
 
@@ -503,13 +509,30 @@ Stock adjustment / stock check
 
 
 
-## 10. Admin navigation (target)
+## 10. Admin navigation (shipped)
 
-- Products & catalog → parent detail **live matrix**  
-- Stock Overview · Power-wise Inventory · Stock Transactions  
-- Stock Adjustments · **Stock Check**  
-- Purchase Orders (+ receive) · Reorder queue · Suppliers  
-- Stock Reports · Returns & Replacements
+```
+Stocks
+  ├── Stock Dashboard
+  ├── Power-wise Inventory
+  ├── Stock Matrix          ← live C/T/Target + Run reorder
+  ├── Stock Adjustments
+  ├── Stock Checks
+  └── Stock Transactions
+
+Procurement
+  ├── Procurement Cart
+  ├── Purchase Orders
+  └── Suppliers
+
+Inventory
+  ├── Storefront Catalog
+  ├── Products & catalog
+  └── Attributes
+```
+
+Returns & Replacements and order-side screens stay under Orders / CRM as today.  
+Detailed IA: [STOREFRONT-CATALOG-AND-NAV-SPLIT.md](./STOREFRONT-CATALOG-AND-NAV-SPLIT.md).
 
 ---
 
@@ -518,15 +541,17 @@ Stock adjustment / stock check
 ## 11. What the system must support
 
 
-| Area            | What Admin / staff can do                                                                                      |
-| --------------- | -------------------------------------------------------------------------------------------------------------- |
-| Product stock   | See Current / Threshold / Target on the parent matrix; edit Threshold / Target on a stock cell                 |
-| Power inventory | Search every stock cell; see on hand, reserved, available, blocked, incoming; clear parent + variant labels    |
-| Stock check     | Start / finish a count; employee enters counted qty only (no live stock shown); Admin verifies                 |
-| Adjustments     | Create / approve a correction; system rejects changes that would make available go negative                    |
-| Transactions    | Full ledger by cell / variant / product / type / date (**audit**)                                              |
-| Reorder         | Rules; Run reorder per §8.1; consolidated queue; show incoming; no second open PO for the same cell            |
-| Purchase orders | Draft (editable) → approve → sent; close outstanding                                                           |
+| Area            | What Admin / staff can do |
+| --------------- | ------------------------- |
+| Product stock   | Stock Matrix: Current / Threshold / Target; edit Threshold / Target; bulk select; Add to Cart |
+| Power inventory | Power-wise 3-level: on hand, reserved, available, blocked; Excel/PDF per sheet |
+| Dashboard       | KPI cards; Top shortage → Available-only matrix |
+| Storefront      | Cards with attribute filters + pin/exclude; shop browse on web/mobile |
+| Stock check     | Freeze cart; export Available/Counted; verify; import diffs on Adjustment |
+| Adjustments     | Matrix single/bulk edit with reason; negative-available guard |
+| Transactions    | Ledger by type / date / SKU search |
+| Reorder         | Rules on leaf; Run reorder on Stock Matrix hub per §8.1; consolidated queue; no second open PO |
+| Purchase orders | Draft (editable) → approve → sent; close outstanding |
 | Receipts        | Upload Excel; side-by-side vs PO; short/extra summary; accept/reject; confirm (accepted only → sellable stock) |
 
 
@@ -537,14 +562,15 @@ Stock adjustment / stock check
 ## 12. Phased delivery
 
 
-| Phase   | Outcome                                                                           |
-| ------- | --------------------------------------------------------------------------------- |
-| **S1**  | Live matrix on parent (Current / Threshold / Target) for each variant + SPH + CYL cell |
-| **S2**  | Stock Adjustment + audit transactions + negative-available guard                  |
-| **S2b** | Stock Check (employee count, no live qty) + freeze + Admin verify                 |
-| **S3**  | POs / Confirm Receipt → stock leaf (accepted only)                                |
-| **S4**  | Overview, power-wise, reserved/blocked, Run reorder on available                  |
-| **S5**  | Reports + polish; pick-discrepancy blocked flow                                   |
+| Phase   | Outcome | Status |
+| ------- | ------- | ------ |
+| **S1**  | Live Stock Matrix (Current / Threshold / Target) per variant + SPH + CYL | **Shipped** |
+| **S2**  | Stock Adjustment + audit movements + negative-available guard | **Shipped** |
+| **S2b** | Stock Check freeze + Excel roundtrip + Admin verify | **Shipped** |
+| **S3**  | POs / Confirm Receipt → catalog stock leaf (accepted only) | **Shipped** |
+| **S4**  | Dashboard, Power-wise, reserved/blocked, Run reorder on Stock Matrix | **Shipped** |
+| **S5**  | Reports + polish; pick-discrepancy blocked flow | **Mostly shipped** (reports/polish can continue) |
+| — | Storefront Catalog + nav split + shop browse | **Shipped** (buy/detail on new leaves = follow-on) |
 
 
 Transfers / multi-location after Main warehouse is solid.  
@@ -556,22 +582,23 @@ Order/returns/costing follow-ons: [CLIENT-FOLLOW-ONS.md](./CLIENT-FOLLOW-ONS.md)
 
 ## 13. Acceptance
 
-- [ ] Parent catalog matrix shows Current / Threshold / Target on each covered cell; Current not free-edited  
-- [ ] Stock leaf identity is **variant + SPH + CYL** (axis/ADD/eye via variant)  
-- [ ] Confirm Receipt posts only **accepted** qty after side-by-side PO vs Excel reconcile + summary  
-- [ ] Rejected receipt qty does not enter stock  
-- [ ] Stock also moves via reserve/release, pack deduct, and return/reversal events (audited); no free-edit qty  
-- [ ] Employee stock check: counted qty only; **no live stock visible**  
-- [ ] Admin verifies stock check → adjustment + audit  
-- [ ] Leaves in an open count session are frozen until complete  
-- [ ] Adjustment cannot drive available below zero when reserved exists  
-- [ ] Pick short → blocked/discrepancy until Admin adjusts  
-- [ ] Reorder uses §8.1 formula; reserved not double-counted  
-- [ ] Open PO → no second PO for that leaf; **Incoming** visible to Admin  
-- [ ] Consolidated queue; draft PO editable before approve  
-- [ ] Full audit trail for stock changes  
-- [ ] Single Main warehouse in v1  
-- [ ] Parent attrs not editable once variants under that parent have stock/orders (when edit exists)
+Client green-flagged current admin code (Mar 2026). Checklist remains the contract for regressions:
+
+- [x] Stock Matrix shows Current / Threshold / Target on covered cells; Current not free-edited  
+- [x] Stock leaf identity is **variant + SPH + CYL** (axis/ADD/eye via variant)  
+- [x] Confirm Receipt posts only **accepted** qty after side-by-side PO vs Excel reconcile + summary  
+- [x] Rejected receipt qty does not enter stock  
+- [x] Stock also moves via reserve/release, pack deduct, and return/reversal events (audited); no free-edit qty  
+- [x] Stock check freeze + Counted export/import path; adjustments audited  
+- [x] Leaves in an open count session are frozen until complete  
+- [x] Adjustment cannot drive available below zero when reserved exists  
+- [x] Pick short → blocked/discrepancy until Admin adjusts  
+- [x] Reorder uses §8.1 formula; reserved not double-counted  
+- [x] Open PO → no second PO for that leaf; **Incoming** visible where wired  
+- [x] Consolidated queue; draft PO editable before approve  
+- [x] Movement ledger for stock changes  
+- [x] Single Main warehouse in v1  
+- [x] Storefront cards + nav split (shop browse); parent attr lock when edit exists per catalog plan
 
 ---
 
@@ -580,7 +607,7 @@ Order/returns/costing follow-ons: [CLIENT-FOLLOW-ONS.md](./CLIENT-FOLLOW-ONS.md)
 ## 14. Open points (non-blocking)
 
 1. During a stock check: freeze **all** powers under that parent, or only the powers listed on the count sheet?
-2. Final receive Excel columns (must clearly show variant SKU + SPH / CYL).
+2. Final receive Excel columns (must clearly show variant SKU + SPH / CYL). Supplier marketing titles resolve via **Product maps** (`product` + sph + cyl when alias is MAPPED) — see [SUPPLIER-CATALOG-MAPPING.md](./SUPPLIER-CATALOG-MAPPING.md).
 3. Send PO by email for real vs temporary stub.
 4. When shop / mobile should start using the new stock cells.
 5. On Run reorder: show cells that already have an open PO (read-only + incoming), or only show them on PO / power-wise screens?

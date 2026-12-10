@@ -128,12 +128,18 @@ if (getEnv().NODE_ENV !== "production") {
 }
 
 function isTransientDbError(error: unknown): boolean {
+  const prismaCode =
+    error && typeof error === "object" && "code" in error
+      ? String((error as { code?: unknown }).code ?? "")
+      : "";
+  if (prismaCode === "P2028") return true;
   if (!(error instanceof Error)) return false;
   const message = error.message.toLowerCase();
   return (
     message.includes("connection terminated") ||
     message.includes("connection timeout") ||
     message.includes("timeout exceeded when trying to connect") ||
+    message.includes("unable to start a transaction") ||
     message.includes("cannot reach database server") ||
     message.includes("server closed the connection") ||
     message.includes("econnreset") ||

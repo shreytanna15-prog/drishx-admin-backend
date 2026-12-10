@@ -1,7 +1,7 @@
 # Stock Check & Stock Adjustment (admin ops — combined slice)
 
 **Document type:** Implementation handoff for engineers  
-**Status:** In progress (admin)  
+**Status:** Done (shipped / client green-flag Mar 2026) — 3-level Check/Adjustment, freeze cart, shared Excel roundtrip  
 **Primary surface:** Admin panel only  
 **Repos:** `drishx-admin-backend` only (no web/mobile in this slice)
 

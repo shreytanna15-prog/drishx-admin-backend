@@ -34,7 +34,7 @@ export async function GET(req: NextRequest, ctx: Ctx) {
     if (!receipt) {
       return NextResponse.json({ error: "Not found." }, { status: 404 });
     }
-    return NextResponse.json({ receipt: serializeGoodsReceipt(receipt) });
+    return NextResponse.json({ receipt: await serializeGoodsReceipt(receipt) });
   } catch (error) {
     return grnError(error);
   }
@@ -61,7 +61,7 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
       actor,
       request: buildAuditRequestContext(req),
     });
-    return NextResponse.json({ receipt: serializeGoodsReceipt(updated) });
+    return NextResponse.json({ receipt: await serializeGoodsReceipt(updated) });
   } catch (error) {
     return grnError(error);
   }

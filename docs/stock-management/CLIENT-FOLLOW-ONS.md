@@ -1,7 +1,7 @@
 # Stock-related follow-ons (other modules)
 
 **Audience:** Client + product  
-**Status:** Agreed in discussion; **scheduled after** Stock Management ([CLIENT-PLAN.md](./CLIENT-PLAN.md))
+**Status:** Agreed in discussion; **scheduled after** Stock Management admin (CLIENT-PLAN / current code green-flagged Mar 2026)
 
 These points came from the same review notes as stock. They stay in this file so nothing is lost, without mixing full UX into the stock build.
 

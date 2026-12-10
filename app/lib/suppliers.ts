@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma, PurchaseOrderStatus, type Supplier } from "@prisma/client";
 import { requireProcurementView } from "./purchase-order-http";
-import { prisma } from "./prisma";
+import { prisma, withDbRetry } from "./prisma";
 import {
   AuditAction,
   AuditModule,
@@ -127,16 +127,19 @@ export async function listSuppliers(opts: {
   }
   const where: Prisma.SupplierWhereInput = and.length ? { AND: and } : {};
 
-  const [total, rows] = await prisma.$transaction([
-    prisma.supplier.count({ where }),
-    prisma.supplier.findMany({
-      where,
-      include: openPoCountSelect,
-      orderBy: [{ isActive: "desc" }, { name: "asc" }],
-      skip: (page - 1) * pageSize,
-      take: pageSize,
-    }),
-  ]);
+  // Read-only: avoid interactive txn wait under pooler load (P2028 on busy pages).
+  const [total, rows] = await withDbRetry(() =>
+    Promise.all([
+      prisma.supplier.count({ where }),
+      prisma.supplier.findMany({
+        where,
+        include: openPoCountSelect,
+        orderBy: [{ isActive: "desc" }, { name: "asc" }],
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+    ])
+  );
 
   return {
     suppliers: rows.map(withOpenPos),
@@ -369,18 +372,18 @@ export function supplierErrorResponse(error: unknown, route: string) {
       ? String((error as { code?: unknown }).code ?? "")
       : "";
   if (prismaCode === "P2028") {
-    console.error(`[${route}] supplier transaction timeout:`, error);
+    console.warn(`[${route}] database busy (transaction wait timeout)`);
     return NextResponse.json(
       {
-        error: "Database is busy. Please try saving again.",
-        code: "SUPPLIER_TX_TIMEOUT",
+        error: "Database is busy. Please try again in a moment.",
+        code: "DB_BUSY",
       },
       { status: 503 }
     );
   }
-  console.error(`[${route}] supplier error:`, error);
+  console.error(`[${route}] unexpected error:`, error);
   return NextResponse.json(
-    { error: "Internal Server Error", code: "INTERNAL_ERROR" },
+    { error: "Something went wrong. Please try again.", code: "INTERNAL_ERROR" },
     { status: 500 }
   );
 }

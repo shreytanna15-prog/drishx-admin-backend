@@ -133,7 +133,10 @@ export async function POST(req: NextRequest, ctx: Ctx) {
     });
 
     return NextResponse.json(
-      { receipt: serializeGoodsReceipt(created) },
+      {
+        receipt: await serializeGoodsReceipt(created.receipt),
+        unmatchedProductTitles: created.unmatchedProductTitles,
+      },
       { status: 201 }
     );
   } catch (error) {

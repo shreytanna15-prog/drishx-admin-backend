@@ -1,7 +1,7 @@
 # Stock Transactions & Operation Audit (admin ops — combined slice)
 
 **Document type:** Implementation handoff for engineers  
-**Status:** In progress (admin)  
+**Status:** Done for current ledger (shipped / client green-flag Mar 2026) — paginated movement ledger with filters. Optional next: product-name column, Excel/PDF export, Operation Audit tab (see phases below; not blocking)  
 **Primary surface:** Admin panel only  
 **Repos:** `drishx-admin-backend` only (no web/mobile in this slice)
 

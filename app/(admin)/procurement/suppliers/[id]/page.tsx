@@ -61,11 +61,9 @@ export default function SupplierDetailPage() {
     <AdminPage
       title={supplier?.name ?? "Supplier"}
       subtitle={
-        supplier
-          ? canEdit
-            ? "Supplier profile. Edit to change business, GST, contact or address details."
-            : "Read-only supplier profile. Only admins can make changes."
-          : "Supplier profile"
+        canEdit
+          ? "Supplier profile. Edit to change business, GST, contact or address details. Product title maps live under Catalog maps."
+          : "Read-only supplier profile. Only admins can make changes."
       }
     >
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
@@ -73,14 +71,25 @@ export default function SupplierDetailPage() {
           <ArrowLeft className="size-4" />
           Back to suppliers
         </Link>
-        {supplier && canEdit && id ? (
-          <Button asChild>
-            <Link href={`/procurement/suppliers/${encodeURIComponent(id)}/edit`}>
-              <Pencil className="size-4" />
-              Edit
-            </Link>
-          </Button>
-        ) : null}
+        <div className="flex flex-wrap gap-2">
+          {id ? (
+            <Button variant="outline" asChild>
+              <Link
+                href={`/procurement/catalog-maps?supplierId=${encodeURIComponent(id)}`}
+              >
+                Catalog maps
+              </Link>
+            </Button>
+          ) : null}
+          {supplier && canEdit && id ? (
+            <Button asChild>
+              <Link href={`/procurement/suppliers/${encodeURIComponent(id)}/edit`}>
+                <Pencil className="size-4" />
+                Edit
+              </Link>
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {error ? (
@@ -94,7 +103,11 @@ export default function SupplierDetailPage() {
         </p>
       ) : null}
 
-      {loading ? <DetailSkeleton cards={2} /> : supplier ? <SupplierReadOnly supplier={supplier} /> : null}
+      {loading ? (
+        <DetailSkeleton cards={2} />
+      ) : supplier ? (
+        <SupplierReadOnly supplier={supplier} />
+      ) : null}
     </AdminPage>
   );
 }

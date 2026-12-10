@@ -23,7 +23,7 @@ export async function POST(
       actor: gate.actor,
       request: buildAuditRequestContext(req),
     });
-    return NextResponse.json({ receipt: serializeGoodsReceipt(receipt) });
+    return NextResponse.json({ receipt: await serializeGoodsReceipt(receipt) });
   } catch (error) {
     return purchaseOrderErrorResponse(error);
   }

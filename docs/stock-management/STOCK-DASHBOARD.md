@@ -1,7 +1,7 @@
 # Stock Dashboard (admin analytics + available-only drill)
 
 **Document type:** Implementation handoff for engineers  
-**Status:** In progress (admin) — replacing `/inventory/stock-dashboard`  
+**Status:** Done (shipped / client green-flag Mar 2026) — KPI cards + Top shortage drill; Top selling tab placeholder only  
 **Primary surface:** Admin panel only  
 **Repos:** `drishx-admin-backend` only (no web/mobile in this slice)
 

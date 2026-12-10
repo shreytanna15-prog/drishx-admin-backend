@@ -46,6 +46,11 @@ import {
   receiveLineAllocations,
   reverseLineAllocations,
 } from "./purchase-order-allocations";
+import {
+  resolveReceiveRow,
+  resolveTitleByAttributes,
+  type AttributeResolveCandidate,
+} from "./supplier-catalog-map";
 
 export class GoodsReceiptError extends Error {
   status: number;
@@ -246,7 +251,16 @@ export async function createGoodsReceiptWithDocuments(input: {
   storage: DocumentStorage;
   actor?: AuditActor;
   request?: AuditRequestContext | null;
-}): Promise<GoodsReceiptDetail> {
+}): Promise<{
+  receipt: GoodsReceiptDetail;
+  unmatchedProductTitles: Array<{
+    rowNumber: number;
+    externalName: string | null;
+    reason: string;
+    candidates?: AttributeResolveCandidate[];
+    unknownTokens?: string[];
+  }>;
+}> {
   const excelType = validateProcurementDocument({ kind: "excel", ...input.excel });
   const billType = validateProcurementDocument({ kind: "bill", ...input.bill });
   const shipment = normalizeShipment(input.shipment);
@@ -254,7 +268,7 @@ export async function createGoodsReceiptWithDocuments(input: {
   // Fail fast before uploading anything.
   const po = await prisma.purchaseOrder.findUnique({
     where: { id: input.purchaseOrderId },
-    select: { id: true, publicId: true, status: true },
+    select: { id: true, publicId: true, status: true, supplierId: true },
   });
   if (!po) throw new GoodsReceiptError("Purchase order not found.", 404, "PO_NOT_FOUND");
   if (!isReceivablePoStatus(po.status)) {
@@ -270,6 +284,124 @@ export async function createGoodsReceiptWithDocuments(input: {
     const shown = parsed.errors.slice(0, 8).join(" ");
     const more = parsed.errors.length > 8 ? ` (+${parsed.errors.length - 8} more)` : "";
     throw new GoodsReceiptError(`${shown}${more}`, 400, "EXCEL_INVALID");
+  }
+
+  /** Supplier titles that could not be resolved to a catalog leaf (not IGNORED). */
+  const unmatchedProductTitles: Array<{
+    rowNumber: number;
+    externalName: string | null;
+    reason: string;
+    candidates?: AttributeResolveCandidate[];
+    unknownTokens?: string[];
+  }> = [];
+
+  const resolvedDeliveries: Array<{
+    lensType: typeof parsed.rows[number]["lensType"];
+    lensId: string | null;
+    lensProductPowerId: string | null;
+    lensProductVariantId: string | null;
+    sph: number | null;
+    cyl: number | null;
+    productLabel: string | null;
+    rangeLabel: string | null;
+    powerLabel: string | null;
+    deliveredQuantity: number;
+    damagedQuantity: number;
+  }> = [];
+
+  for (const row of parsed.rows) {
+    const needsAliasResolve =
+      !row.lensProductPowerId &&
+      !(row.lensType && row.lensId) &&
+      Boolean(row.productLabel || row.skuCode);
+
+    if (!needsAliasResolve && row.lensProductPowerId) {
+      resolvedDeliveries.push({
+        lensType: row.lensType,
+        lensId: row.lensId,
+        lensProductPowerId: row.lensProductPowerId,
+        lensProductVariantId: null,
+        sph: row.sph,
+        cyl: row.cyl,
+        productLabel: row.productLabel,
+        rangeLabel: row.rangeLabel,
+        powerLabel: row.powerLabel,
+        deliveredQuantity: row.deliveredQuantity,
+        damagedQuantity: row.damagedQuantity,
+      });
+      continue;
+    }
+
+    if (!needsAliasResolve && row.lensType && row.lensId) {
+      resolvedDeliveries.push({
+        lensType: row.lensType,
+        lensId: row.lensId,
+        lensProductPowerId: row.lensProductPowerId,
+        lensProductVariantId: null,
+        sph: row.sph,
+        cyl: row.cyl,
+        productLabel: row.productLabel,
+        rangeLabel: row.rangeLabel,
+        powerLabel: row.powerLabel,
+        deliveredQuantity: row.deliveredQuantity,
+        damagedQuantity: row.damagedQuantity,
+      });
+      continue;
+    }
+
+    const resolved = await resolveReceiveRow({
+      supplierId: po.supplierId,
+      productLabel: row.productLabel,
+      lensProductPowerId: row.lensProductPowerId,
+      skuCode: row.skuCode,
+      sph: row.sph,
+      cyl: row.cyl,
+      ensurePower: true,
+    });
+
+    if (resolved.resolved) {
+      resolvedDeliveries.push({
+        lensType: row.lensType,
+        lensId: row.lensId,
+        lensProductPowerId: resolved.lensProductPowerId,
+        lensProductVariantId: resolved.lensProductVariantId,
+        sph: resolved.sph,
+        cyl: resolved.cyl,
+        productLabel: row.productLabel,
+        rangeLabel: row.rangeLabel,
+        powerLabel: row.powerLabel,
+        deliveredQuantity: row.deliveredQuantity,
+        damagedQuantity: row.damagedQuantity,
+      });
+      continue;
+    }
+
+    if (resolved.ignored) {
+      // Admin marked title IGNORED — exclude from stock post.
+      continue;
+    }
+
+    unmatchedProductTitles.push({
+      rowNumber: row.rowNumber,
+      externalName: resolved.externalName,
+      reason: resolved.reason,
+      candidates: resolved.candidates,
+      unknownTokens: resolved.unknownTokens,
+    });
+    // Keep an INVALID-capable row so reconcile/UI can show the title.
+    resolvedDeliveries.push({
+      lensType: row.lensType,
+      lensId: row.lensId,
+      lensProductPowerId: null,
+      lensProductVariantId: null,
+      sph: row.sph,
+      cyl: row.cyl,
+      productLabel: row.productLabel,
+      rangeLabel: row.rangeLabel,
+      powerLabel: row.powerLabel,
+      deliveredQuantity: row.deliveredQuantity,
+      damagedQuantity: row.damagedQuantity,
+    });
   }
 
   const publicId = await nextGrnPublicId();
@@ -330,7 +462,7 @@ export async function createGoodsReceiptWithDocuments(input: {
             rangeLabel: l.rangeLabel,
             powerLabel: l.powerLabel,
           })),
-          deliveries: parsed.rows,
+          deliveries: resolvedDeliveries,
           actions: input.lineActions,
         });
         const rangeRows = reconcileBillRanges({
@@ -417,11 +549,12 @@ export async function createGoodsReceiptWithDocuments(input: {
       billFile: created.billFileName ?? "",
       excelFile: created.excelFileName ?? "",
       warnings: String(parsed.warnings.length),
+      unmatchedTitles: String(unmatchedProductTitles.length),
     },
     activityMessage: `Goods receipt ${created.publicId} drafted for ${po.publicId} (documents stored, no stock posted)`,
   });
 
-  return created;
+  return { receipt: created, unmatchedProductTitles };
 }
 
 const LINE_ACTIONS = new Set(["KEEP_PENDING", "MARK_DAMAGED", "ACCEPT_SHORT", "REJECT_EXTRA"]);
@@ -1056,8 +1189,63 @@ export async function getReceiptDocumentRef(goodsReceiptId: string, kind: Procur
   return { objectPath, fileName };
 }
 
-export function serializeGoodsReceipt(receipt: GoodsReceiptDetail) {
-  const blockers = receiptConfirmBlockers(receipt);
+export async function serializeGoodsReceipt(receipt: GoodsReceiptDetail) {
+  const blockers = receiptConfirmBlockers({
+    status: receipt.status,
+    billStoragePath: receipt.billStoragePath,
+    excelStoragePath: receipt.excelStoragePath,
+    lines: receipt.lines.map((l) => ({
+      acceptedQuantity: l.acceptedQuantity,
+      purchaseOrderLineId: l.purchaseOrderLineId,
+      lineStatus: l.lineStatus,
+      productLabel: l.productLabel,
+      lensProductPowerId: l.lensProductPowerId,
+      lensType: l.lensType,
+      lensId: l.lensId,
+    })),
+    billSummaries: receipt.billSummaries,
+  });
+  const unmatchedLines = receipt.lines.filter(
+    (l) =>
+      l.lineStatus === "INVALID" &&
+      Boolean(l.productLabel?.trim()) &&
+      !l.lensProductPowerId &&
+      !(l.lensType && l.lensId)
+  );
+  const attrByTitle = new Map<
+    string,
+    Awaited<ReturnType<typeof resolveTitleByAttributes>>
+  >();
+  if (receipt.supplierId) {
+    const uniqueTitles = [
+      ...new Set(unmatchedLines.map((l) => l.productLabel!.trim())),
+    ];
+    const resolved = await Promise.all(
+      uniqueTitles.map(async (title) => {
+        const attr = await resolveTitleByAttributes({
+          supplierId: receipt.supplierId!,
+          title,
+          limit: 5,
+        });
+        return [title, attr] as const;
+      })
+    );
+    for (const [title, attr] of resolved) {
+      attrByTitle.set(title, attr);
+    }
+  }
+  const unmatchedProductTitles = unmatchedLines.map((l) => {
+    const attr = attrByTitle.get(l.productLabel!.trim());
+    return {
+      lineId: l.id,
+      externalName: l.productLabel,
+      reason:
+        "Supplier product title is not mapped to a catalog variant. Confirm a candidate in Catalog maps.",
+      candidates: attr?.candidates ?? [],
+      unknownTokens: attr?.unknownTokens ?? [],
+      matchedPhrases: attr?.matchedPhrases ?? [],
+    };
+  });
   return {
     id: receipt.id,
     publicId: receipt.publicId,
@@ -1127,5 +1315,6 @@ export function serializeGoodsReceipt(receipt: GoodsReceiptDetail) {
     },
     confirmBlockers: blockers,
     canConfirm: blockers.length === 0,
+    unmatchedProductTitles,
   };
 }

@@ -54,6 +54,7 @@ export function resolveActiveTitle(
   if (pathMatchesRoute(pathname, "/inventory/stock-checks")) {
     return "Stock Checks";
   }
+  if (pathMatchesRoute(pathname, "/procurement/catalog-maps")) return "Catalog maps";
   if (pathMatchesRoute(pathname, "/procurement/suppliers")) return "Suppliers";
   if (pathMatchesRoute(pathname, "/inventory/attributes")) {
     return "Attributes";

@@ -1557,6 +1557,7 @@ model LensProduct {
   progressiveType   LensProgressiveType? @relation(fields: [progressiveTypeId], references: [id])
   variants          LensProductVariant[]
   storefrontOverrides StorefrontCardProductOverride[]
+  supplierProductAliases SupplierProductAlias[]
 
   /// Uniqueness across optional attrs is enforced by a NULLS NOT DISTINCT unique
   /// index (see migrations …progressive_type).
@@ -1664,6 +1665,7 @@ model LensProductVariant {
   powers        LensProductPower[]
   purchaseOrderLines PurchaseOrderLine[]
   goodsReceiptLines  GoodsReceiptLine[]
+  supplierProductAliases SupplierProductAlias[]
 
   /// Uniqueness with optional dims: migration uses NULLS NOT DISTINCT.
   @@index([productId, isActive])
@@ -2175,9 +2177,89 @@ model Supplier {
   reorderRules       ReorderRule[]
   preferredPowers    LensProductPower[]    @relation("LensPowerPreferredSupplier")
   procurementRequests ProcurementRequest[] @relation("ProcurementRequestSupplier")
+  productAliases     SupplierProductAlias[]
+  phraseMaps         SupplierPhraseMap[]
 
   @@index([name])
   @@index([gstin])
+}
+
+/// Supplier Excel / marketing title → DrishX catalog (additive; catalog stays SoT).
+enum SupplierProductAliasStatus {
+  UNMAPPED
+  MAPPED
+  IGNORED
+}
+
+model SupplierProductAlias {
+  id                    String                     @id @default(cuid())
+  supplierId            String
+  supplier              Supplier                   @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  /// Raw title as provided by the supplier.
+  externalName          String
+  /// Normalized key: trim, collapse whitespace, uppercase.
+  externalKey           String
+  lensProductId         String?
+  lensProduct           LensProduct?               @relation(fields: [lensProductId], references: [id], onDelete: SetNull)
+  /// Required when status = MAPPED for receive resolve.
+  lensProductVariantId  String?
+  lensProductVariant    LensProductVariant?        @relation(fields: [lensProductVariantId], references: [id], onDelete: SetNull)
+  status                SupplierProductAliasStatus @default(UNMAPPED)
+  notes                 String?
+  createdById           String?
+  updatedById           String?
+  createdAt             DateTime                   @default(now())
+  updatedAt             DateTime                   @updatedAt
+
+  @@unique([supplierId, externalKey])
+  @@index([supplierId, status])
+  @@index([lensProductVariantId])
+  @@index([lensProductId])
+}
+
+/// Admin-taught phrase → catalog targets (suggest only; never auto-post stock).
+enum SupplierPhraseTargetType {
+  ATTRIBUTE_VALUE
+  FAMILY
+  AXIS
+  POWER_RANGE
+  TAG
+}
+
+model SupplierPhraseMap {
+  id             String                   @id @default(cuid())
+  /// Null = global default; supplier row overrides for the same externalKey.
+  supplierId     String?
+  supplier       Supplier?                @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  /// "" when global — used with externalKey for uniqueness (Postgres NULLS DISTINCT).
+  scopeKey       String                   @default("")
+  externalPhrase String
+  externalKey    String
+  active         Boolean                  @default(true)
+  createdById    String?
+  updatedById    String?
+  createdAt      DateTime                 @default(now())
+  updatedAt      DateTime                 @updatedAt
+  targets        SupplierPhraseMapTarget[]
+
+  @@unique([scopeKey, externalKey])
+  @@index([supplierId, active])
+  @@index([externalKey])
+}
+
+model SupplierPhraseMapTarget {
+  id         String                  @id @default(cuid())
+  phraseMapId String
+  phraseMap  SupplierPhraseMap       @relation(fields: [phraseMapId], references: [id], onDelete: Cascade)
+  targetType SupplierPhraseTargetType
+  /// Catalog entity id when targetType is not TAG.
+  targetId   String?
+  /// Soft hint code when targetType = TAG (e.g. plus_and_minus_range).
+  tagCode    String?
+  createdAt  DateTime                @default(now())
+
+  @@index([phraseMapId])
+  @@index([targetType, targetId])
 }
 
 model PurchaseBill {

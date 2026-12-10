@@ -19,6 +19,10 @@ export const QUERY_REGISTRY = {
   getCatalogStockTransactions: "getCatalogStockTransactions",
   getPurchaseOrderWizard: "getPurchaseOrderWizard",
   getOrderModifications: "getOrderModifications",
+  getSupplierProductAliases: "getSupplierProductAliases",
+  getSupplierPhraseMaps: "getSupplierPhraseMaps",
+  getSupplierUnknownPhrases: "getSupplierUnknownPhrases",
+  searchSupplierMapVariants: "searchSupplierMapVariants",
 } as const;
 
 export const MUTATION_REGISTRY = {
@@ -34,6 +38,10 @@ export const MUTATION_REGISTRY = {
   createLensPowerRange: "createLensPowerRange",
   updateLensPowerRange: "updateLensPowerRange",
   correctReturnStock: "correctReturnStock",
+  importSupplierProductAliases: "importSupplierProductAliases",
+  patchSupplierProductAlias: "patchSupplierProductAlias",
+  upsertSupplierPhraseMap: "upsertSupplierPhraseMap",
+  deleteSupplierPhraseMap: "deleteSupplierPhraseMap",
 } as const;
 
 export type QueryRegistryKey =

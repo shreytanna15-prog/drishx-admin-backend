@@ -1,7 +1,7 @@
 # Power-wise Inventory (admin ops browse)
 
 **Document type:** Implementation handoff for engineers  
-**Status:** Built (admin) — 3-level browse + Excel/PDF; Stock Matrix edit hub unchanged  
+**Status:** Done (shipped / client green-flag Mar 2026) — 3-level browse + Excel/PDF; Run reorder lives on Stock Matrix, not here  
 **Primary surface:** Admin panel only  
 **Repos:** `drishx-admin-backend` only (no web/mobile in this slice)
 
