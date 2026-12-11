@@ -12,6 +12,7 @@ Earlier PO task tracker: [`../remaining-work.md`](../remaining-work.md) → RW-0
 |----------|----------|---------|
 | [CLIENT-PLAN.md](./CLIENT-PLAN.md) | Client + product | Stock + PO experience: modules, UI, flows, rules, acceptance |
 | [CLIENT-FOLLOW-ONS.md](./CLIENT-FOLLOW-ONS.md) | Client + product | Agreed points for **Orders / Returns / Finance** — after stock |
+| [`../orders/`](../orders/) | Engineers | **Orders cutover** onto catalog power leaf (phased; keep legacy data; finance deferred) |
 | [DEVELOPER-GUIDE.md](./DEVELOPER-GUIDE.md) | Engineers | What exists in code today, schema, APIs, phases (S1–S5 shipped) |
 | [STOREFRONT-CATALOG-AND-NAV-SPLIT.md](./STOREFRONT-CATALOG-AND-NAV-SPLIT.md) | Engineers | **Shipped:** sidebar split; Storefront Catalog; Stock Matrix rename; shop browse cutover |
 | [POWER-WISE-INVENTORY.md](./POWER-WISE-INVENTORY.md) | Engineers | **Shipped:** parent cards → range+axis sheets → read-only `OH / R / Av / Bl` + Excel/PDF |
