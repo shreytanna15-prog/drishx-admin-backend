@@ -7,6 +7,8 @@ These points came from the same review notes as stock. They stay in this file so
 
 **Stock CLIENT-PLAN already requires** the quantity effects: reserve/release, pack deduct, return/reversal movements, and receive Excel side-by-side vs PO. Below is **full order/returns/finance UX and policy** after stock.
 
+**Orders cutover (engineers):** phased plans (no CLIENT-PLAN) in [`../orders/`](../orders/) — identity, cart/checkout, shop parity, admin tabs, wholesale, satellites, preserve behaviours, acceptance. Stock movement contracts below remain reserve/release/pack/return **math**; `docs/orders` owns cutover onto `LensProductPower`. **Keep legacy order data/tables.** **Finance / pair pricing / money model is deferred** (FOLLOW-ONS §5 and later finance project); orders cutover still preserves cancel gates, void unpaid, loyalty reverse, credit gate.
+
 ---
 
 ## 1. Orders — live vs non-live & reserve
@@ -81,11 +83,11 @@ On purchase / receive for the same stock leaf (variant SKU + SPH/CYL):
 ```
 Stock Management (CLIENT-PLAN) S1 → S5
         │
-        ├── then: Order reserve / live vs non-live (§1)
-        ├── then: Cancel release / return-to-stock (§2)
-        ├── then: Order modify / reversal (§3)
+        ├── then: docs/orders PHASE-A…F (catalog order cutover; implements §1–3 in product)
         ├── then: Returns edit cycle polish (§4)
         └── then: Weighted average cost (§5)
 ```
+
+Implementers: start at [`../orders/README.md`](../orders/README.md).
 
 
