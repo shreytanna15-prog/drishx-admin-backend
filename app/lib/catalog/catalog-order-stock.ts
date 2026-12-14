@@ -4,6 +4,7 @@ import {
   type AuditActor, type AuditRequestContext,
 } from "@/app/lib/audit";
 import { assertCatalogPowersNotFrozen } from "@/app/lib/catalog/catalog-stock-freeze";
+import { computeCatalogReservation } from "@/app/lib/catalog/catalog-order-reservation-core";
 import { getCatalogReservedForPowers } from "@/app/lib/catalog/catalog-stock-position";
 
 type Tx = Prisma.TransactionClient;
@@ -41,11 +42,30 @@ export async function calculateCatalogReservation(
   }
   const leaf = await lockCatalogOrderPower(tx, powerId);
   const reserved = (await getCatalogReservedForPowers([powerId], tx)).get(powerId) ?? 0;
-  const available = Math.max(0, leaf.quantity - leaf.blockedQty - reserved);
-  if (live && available < quantity) {
-    throw new CatalogOrderStockError(`Only ${available} units are available.`, 409, "INSUFFICIENT_CATALOG_STOCK");
+  try {
+    const result = computeCatalogReservation({
+      onHand: leaf.quantity,
+      blockedQty: leaf.blockedQty,
+      openReserved: reserved,
+      quantity,
+      live,
+    });
+    return {
+      leaf,
+      available: result.available,
+      reservedQuantity: result.reservedQuantity,
+    };
+  } catch (err) {
+    const code = (err as { code?: string }).code;
+    if (code === "INSUFFICIENT_CATALOG_STOCK") {
+      throw new CatalogOrderStockError(
+        (err as Error).message,
+        409,
+        "INSUFFICIENT_CATALOG_STOCK"
+      );
+    }
+    throw err;
   }
-  return { leaf, available, reservedQuantity: Math.min(quantity, available) };
 }
 
 async function writeMovement(input: {
@@ -153,5 +173,77 @@ export async function cancelCatalogOrderStock(input: {
     type: "RELEASED", quantity: release,
     onHandBefore: leaf.quantity + order.pickedQuantity,
     onHandAfter: leaf.quantity + order.pickedQuantity,
+  });
+}
+
+export type CatalogWholesaleLine = {
+  id: string;
+  orderId: string;
+  lensProductPowerId: string | null;
+  quantity: number;
+  reservedQuantity: number;
+  pickedQuantity: number;
+};
+
+/** Caller owns the order-row lock. Adjusts one wholesale line's picked units and catalog stock. */
+export async function changeCatalogWholesaleLinePicked(input: {
+  tx: Tx;
+  line: CatalogWholesaleLine;
+  newPickedQuantity: number;
+  actor: AuditActor;
+  request?: AuditRequestContext | null;
+}) {
+  const { tx, line, actor, request } = input;
+  if (!line.lensProductPowerId) return;
+  const clamped = Math.max(
+    0,
+    Math.min(line.reservedQuantity, Math.floor(input.newPickedQuantity))
+  );
+  const delta = clamped - line.pickedQuantity;
+  if (delta === 0) return;
+
+  const leaf = await lockCatalogOrderPower(tx, line.lensProductPowerId);
+  if (delta > 0 && leaf.quantity - leaf.blockedQty < delta) {
+    throw new CatalogOrderStockError("Cannot pack unreserved or blocked catalog stock.");
+  }
+  const after = delta > 0 ? leaf.quantity - delta : leaf.quantity + Math.abs(delta);
+  if (after < 0) throw new CatalogOrderStockError("Insufficient physical catalog stock.");
+  await tx.lensProductPower.update({ where: { id: leaf.id }, data: { quantity: after } });
+  await writeMovement({
+    tx, orderId: line.orderId, powerId: leaf.id, actor, request,
+    type: delta > 0 ? "PICKED" : "RESTORED",
+    quantity: Math.abs(delta), onHandBefore: leaf.quantity, onHandAfter: after,
+  });
+  await tx.wholesaleOrderLineItem.update({
+    where: { id: line.id }, data: { pickedQuantity: clamped },
+  });
+}
+
+/** Cancel/rollback for a grouped wholesale line: restore picked units and release the hold. */
+export async function cancelCatalogWholesaleLineStock(input: {
+  tx: Tx;
+  line: CatalogWholesaleLine;
+  actor: AuditActor;
+  request?: AuditRequestContext | null;
+}) {
+  const { tx, line, actor, request } = input;
+  if (!line.lensProductPowerId) return;
+  const leaf = await lockCatalogOrderPower(tx, line.lensProductPowerId);
+  if (line.pickedQuantity > 0) {
+    await tx.lensProductPower.update({
+      where: { id: leaf.id }, data: { quantity: { increment: Math.floor(line.pickedQuantity) } },
+    });
+    await writeMovement({
+      tx, orderId: line.orderId, powerId: leaf.id, actor, request,
+      type: "RESTORED", quantity: line.pickedQuantity,
+      onHandBefore: leaf.quantity, onHandAfter: leaf.quantity + line.pickedQuantity,
+    });
+  }
+  const release = Math.max(0, line.reservedQuantity - line.pickedQuantity);
+  await writeMovement({
+    tx, orderId: line.orderId, powerId: leaf.id, actor, request,
+    type: "RELEASED", quantity: release,
+    onHandBefore: leaf.quantity + line.pickedQuantity,
+    onHandAfter: leaf.quantity + line.pickedQuantity,
   });
 }

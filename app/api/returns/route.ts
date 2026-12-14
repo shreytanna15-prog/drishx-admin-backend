@@ -25,6 +25,7 @@ import {
   aggregateQuantitiesByOrderId,
   lockOrdersForReturnEligibility,
   loadReservedReturnQuantitiesByOrderId,
+  loadReservedReturnQuantitiesByPower,
   ReturnEligibilityError,
   validateRequestedReturnQuantities,
 } from "../../lib/return-eligibility";
@@ -39,6 +40,7 @@ type ReturnItemInput = {
   reason?: unknown;
   itemRemarks?: unknown;
   lensLabel?: unknown;
+  lensProductPowerId?: unknown;
   requestedSph?: unknown;
   requestedCyl?: unknown;
   requestedAxis?: unknown;
@@ -176,6 +178,14 @@ export async function POST(req: NextRequest) {
       where: orderWhere,
       include: {
         invoice: true,
+        wholesaleLineItems: {
+          select: {
+            lensProductPowerId: true,
+            quantity: true,
+            reservedQuantity: true,
+            powerKey: true,
+          },
+        },
         singleVisionLens: true,
         kryptokLens: true,
         progressiveLens: true,
@@ -237,6 +247,50 @@ export async function POST(req: NextRequest) {
             })
           : null;
 
+        // Catalog identity: per-cell orders carry it on the order; grouped
+        // wholesale orders carry it per line, so the caller must name the power.
+        const requestedPowerId =
+          typeof item?.lensProductPowerId === "string" && item.lensProductPowerId.trim()
+            ? item.lensProductPowerId.trim()
+            : null;
+        const orderLegacyLensId =
+          order.singleVisionLensId ??
+          order.kryptokLensId ??
+          order.progressiveLensId ??
+          order.oriVisionLensId ??
+          order.magnusLensId ??
+          order.bifocalLensId ??
+          null;
+        const wholesaleLines = order.wholesaleLineItems ?? [];
+        let resolvedPowerId = order.lensProductPowerId;
+        const groupedWholesale =
+          order.lineType === "WHOLESALE" &&
+          !order.lensProductPowerId &&
+          !orderLegacyLensId;
+        if (groupedWholesale) {
+          if (!requestedPowerId) {
+            throw new ReturnEligibilityError(
+              "Choose which lens power you are returning from this wholesale order."
+            );
+          }
+          if (!wholesaleLines.some((line) => line.lensProductPowerId === requestedPowerId)) {
+            throw new ReturnEligibilityError(
+              "That lens power is not part of the selected wholesale order."
+            );
+          }
+          resolvedPowerId = requestedPowerId;
+        } else if (requestedPowerId) {
+          const belongs =
+            requestedPowerId === order.lensProductPowerId ||
+            wholesaleLines.some((line) => line.lensProductPowerId === requestedPowerId);
+          if (!belongs) {
+            throw new ReturnEligibilityError(
+              "That lens power does not belong to the selected order."
+            );
+          }
+          resolvedPowerId = requestedPowerId;
+        }
+
         return {
           originalOrderId: order.id,
           lensType: order.lensType,
@@ -248,7 +302,7 @@ export async function POST(req: NextRequest) {
             order.magnusLensId ??
             order.bifocalLensId ??
             null,
-          lensProductPowerId: order.lensProductPowerId,
+          lensProductPowerId: resolvedPowerId,
           lensLabel,
           quantity,
           eye:
@@ -296,6 +350,44 @@ export async function POST(req: NextRequest) {
       });
       if (!qtyCheck.ok) {
         throw new ReturnEligibilityError(qtyCheck.error);
+      }
+
+      // Multi-line wholesale orders are capped per power cell, not just per order.
+      const lineByPower = new Map<string, number>();
+      for (const order of orders) {
+        for (const line of order.wholesaleLineItems ?? []) {
+          if (!line.lensProductPowerId) continue;
+          lineByPower.set(
+            `${order.id}:${line.lensProductPowerId}`,
+            Number(line.quantity)
+          );
+        }
+      }
+      const requestedByPower = new Map<string, number>();
+      for (const item of normalizedItems) {
+        if (!item.lensProductPowerId) continue;
+        const key = `${item.originalOrderId}:${item.lensProductPowerId}`;
+        requestedByPower.set(key, (requestedByPower.get(key) ?? 0) + item.quantity);
+      }
+      if (requestedByPower.size > 0) {
+        const reservedByPower = await loadReservedReturnQuantitiesByPower(tx, orderIds);
+        for (const [key, requested] of requestedByPower) {
+          const lineQuantity = lineByPower.get(key);
+          if (lineQuantity === undefined) {
+            throw new ReturnEligibilityError(
+              "That lens power is not part of the selected order."
+            );
+          }
+          const alreadyReserved = reservedByPower.get(key) ?? 0;
+          const remaining = lineQuantity - alreadyReserved;
+          if (requested > remaining) {
+            throw new ReturnEligibilityError(
+              remaining > 0
+                ? `Only ${remaining} unit(s) can still be returned for this lens power.`
+                : "All units of this lens power are already pending return."
+            );
+          }
+        }
       }
 
       const request = await tx.returnRequest.create({

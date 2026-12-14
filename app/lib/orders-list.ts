@@ -1,6 +1,10 @@
 import type { OrderStatus, Prisma } from "@prisma/client";
 import { orderPlacedByInclude } from "./order-attribution";
 import {
+  formatOrderCatalogLabel,
+  ordersListCatalogPowerSelect,
+} from "./order-catalog-display";
+import {
   COLOR_LENS_NOTES_MARKER,
   employeeOrdersWhere,
 } from "./prescription-order-hold";
@@ -104,6 +108,7 @@ export const ordersListInclude = {
   singleVisionLens: { select: ordersListSvLensSelect },
   kryptokLens: { select: ordersListKryptokLensSelect },
   progressiveLens: { select: ordersListProgressiveLensSelect },
+  lensProductPower: { select: ordersListCatalogPowerSelect },
 } satisfies Prisma.OrderInclude;
 
 export function parseOrdersListParams(searchParams: URLSearchParams): OrdersListParams {
@@ -351,6 +356,7 @@ export function serializeOrderListItem(order: ListOrderRow, role: string) {
     dispatchOverridden: Boolean(order.dispatchOverrideStamp),
     orderSource: order.orderSource ?? null,
     lensProductPowerId: order.lensProductPowerId ?? null,
+    catalogLabel: formatOrderCatalogLabel(order),
     placedByUserId: order.placedByUserId ?? null,
     hasOrderImage,
     /** List never signs images — detail GET still does. */
@@ -358,6 +364,14 @@ export function serializeOrderListItem(order: ListOrderRow, role: string) {
     user: order.user,
     assignedTo: order.assignedTo,
     placedBy: order.placedBy ?? null,
+    lensProductPower: order.lensProductPower
+      ? {
+          id: order.lensProductPower.id,
+          sph: num(order.lensProductPower.sph),
+          cyl: num(order.lensProductPower.cyl),
+          lensProductVariant: order.lensProductPower.lensProductVariant,
+        }
+      : null,
     singleVisionLens: order.singleVisionLens
       ? {
           ...order.singleVisionLens,

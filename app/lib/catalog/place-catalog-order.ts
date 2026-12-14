@@ -37,6 +37,9 @@ export async function placeCatalogOrder(input: {
   deliveryServiceId?: string | null;
   notes?: string | null;
   request?: AuditRequestContext | null;
+  /** Wholesale matrix cells use the same atomic LIVE stock path, one order per cell. */
+  lineType?: "WHOLESALE";
+  powerKey?: string;
 }) {
   if (!Number.isInteger(input.quantity) || input.quantity <= 0) {
     throw new CatalogOrderStockError("Quantity must be a positive whole number.", 400, "INVALID_QUANTITY");
@@ -117,7 +120,8 @@ export async function placeCatalogOrder(input: {
       data: {
         orderNumber, checkoutBatchId: batchId, userId: input.customerId,
         ...assignmentCreateFields(assigneeId), ...attribution,
-        lineType: CartLineType.RETAIL, lensType, lensProductPowerId: leaf.id,
+        lineType: input.lineType === "WHOLESALE" ? CartLineType.WHOLESALE : CartLineType.RETAIL,
+        lensType, lensProductPowerId: leaf.id,
         quantity: input.quantity, reservedQuantity, pickedQuantity: 0,
         unitPrice: price, totalAmount: tier.totalAfterTier,
         tierCode: tier.tierCode, tierDiscountPercent: tier.tierDiscountPercent,
@@ -130,7 +134,26 @@ export async function placeCatalogOrder(input: {
         ...cutoff,
       },
     });
-    await createOriginalPowerVersion(tx, order, input.actorId);
+    if (input.lineType === "WHOLESALE") {
+      await tx.wholesaleOrderLineItem.create({
+        data: {
+          orderId: order.id,
+          powerKey: input.powerKey?.trim() || leaf.id,
+          lensProductPowerId: leaf.id,
+          quantity: input.quantity,
+          reservedQuantity,
+          unitPrice: price,
+          totalAmount: gross,
+          sph: leaf.sph,
+          cyl: leaf.cyl,
+          axis: leaf.lensProductVariant.axis,
+          add: leaf.lensProductVariant.addition?.value ?? null,
+          needsProcurement,
+        },
+      });
+    } else {
+      await createOriginalPowerVersion(tx, order, input.actorId);
+    }
     await recordCatalogReservation({
       tx, powerId: leaf.id, orderId: order.id, quantity: reservedQuantity,
       onHand: leaf.quantity, actor: auditActor, request: input.request,

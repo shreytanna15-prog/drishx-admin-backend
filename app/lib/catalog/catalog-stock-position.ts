@@ -92,9 +92,14 @@ export async function getCatalogReservedForPowers(
   const wholesaleLines = await client.wholesaleOrderLineItem.findMany({
       where: {
         lensProductPowerId: { in: powerIds },
-        order: { status: { in: ACTIVE_RESERVATION_STATUSES } },
+        // A catalog-native wholesale cell has the same power on its parent Order.
+        // Count the parent hold once; legacy multi-cell parents have no power id.
+        order: {
+          status: { in: ACTIVE_RESERVATION_STATUSES },
+          lensProductPowerId: null,
+        },
       },
-      select: { lensProductPowerId: true, reservedQuantity: true },
+      select: { lensProductPowerId: true, reservedQuantity: true, pickedQuantity: true },
     });
   for (const order of orders) {
     const id = order.lensProductPowerId!;
@@ -102,7 +107,7 @@ export async function getCatalogReservedForPowers(
   }
   for (const line of wholesaleLines) {
     const id = line.lensProductPowerId!;
-    result.set(id, (result.get(id) ?? 0) + Math.max(0, line.reservedQuantity));
+    result.set(id, (result.get(id) ?? 0) + Math.max(0, line.reservedQuantity - line.pickedQuantity));
   }
   return result;
 }

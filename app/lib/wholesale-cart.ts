@@ -23,6 +23,8 @@ export type WholesaleSpec = {
   gridMode: WholesaleGridMode;
   defaultPairsPerCell: number;
   qtyOverrides: Record<string, number>;
+  /** Optional catalog leaf id per matrix cell key (Phase E). */
+  powerIdOverrides?: Record<string, string>;
   productAxis: number | null;
   isBifocalLens: boolean;
   isSingleVision: boolean;
@@ -37,6 +39,7 @@ export type WholesaleExpandedLine = {
   axis: number | null;
   pairs: number;
   pieces: number;
+  lensProductPowerId?: string | null;
 };
 
 export type WholesaleCartBatchInput = {
@@ -45,6 +48,7 @@ export type WholesaleCartBatchInput = {
   gridMode: WholesaleGridMode;
   defaultPairsPerCell: number;
   qtyOverrides?: Record<string, number>;
+  powerIdOverrides?: Record<string, string>;
   productAxis?: number | null;
   isBifocalLens: boolean;
   isSingleVision: boolean;
@@ -89,6 +93,7 @@ export function buildWholesaleSpecFromInput(
       return isValidPairQuantity(pairs) ? pairs : 1;
     })(),
     qtyOverrides: input.qtyOverrides ?? {},
+    powerIdOverrides: input.powerIdOverrides ?? {},
     productAxis: input.productAxis ?? null,
     isBifocalLens: input.isBifocalLens,
     isSingleVision: input.isSingleVision,
@@ -199,6 +204,7 @@ export function expandWholesaleSpec(
 
   const entries = collectQtyEntriesFromSpec(matrixSpec, qtyMap, matrixParams);
 
+  const powerIdOverrides = spec.powerIdOverrides ?? {};
   return entries.map((entry) => ({
     key: entry.key,
     sph: entry.sph,
@@ -207,6 +213,7 @@ export function expandWholesaleSpec(
     axis: entry.axis,
     pairs: entry.pairs,
     pieces: piecesFromDisplayQuantity(entry.pairs, "pair"),
+    lensProductPowerId: powerIdOverrides[entry.key]?.trim() || null,
   }));
 }
 

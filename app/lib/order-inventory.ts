@@ -1,17 +1,26 @@
-import { LensType, OrderStatus, PowerVersionStatus, Prisma, type Order } from "@prisma/client";
+import { CartLineType, LensType, OrderStatus, PowerVersionStatus, Prisma, type Order } from "@prisma/client";
 import { prisma } from "./prisma";
+import { logOrderActivity } from "./order-activity";
+import { planWholesaleLinePick } from "./catalog/wholesale-line-pick-plan";
 import { decrementLensStock, incrementLensStock } from "./cart-reservations";
 import {
   AuditAction,
   AuditModule,
   recordAuditEvent,
   systemActor,
+  type AuditActor,
   type AuditRequestContext,
 } from "./audit";
 import { singleChange } from "./audit/diff";
 import {
-  changeCatalogOrderPicked, cancelCatalogOrderStock,
-  lockCatalogOrderPower, recordCatalogReservation,
+  cancelCatalogOrderStock,
+  cancelCatalogWholesaleLineStock,
+  changeCatalogOrderPicked,
+  changeCatalogWholesaleLinePicked,
+  CatalogOrderStockError,
+  lockCatalogOrderPower,
+  recordCatalogReservation,
+  type CatalogWholesaleLine,
 } from "./catalog/catalog-order-stock";
 import { getCatalogReservedForPowers } from "./catalog/catalog-stock-position";
 
@@ -59,6 +68,41 @@ export function getOrderLensId(order: Pick<Order, "lensType" | "singleVisionLens
   return null;
 }
 
+type WholesaleOrderShape = Pick<
+  Order,
+  "id" | "lineType" | "lensType" | "singleVisionLensId" | "kryptokLensId" | "progressiveLensId" | "lensProductPowerId"
+>;
+
+/**
+ * Grouped catalog wholesale orders carry their stock intent on
+ * WholesaleOrderLineItem rows instead of one order-level power id.
+ */
+async function loadCatalogWholesaleLines(
+  orderId: string,
+  db: Prisma.TransactionClient | typeof prisma = prisma
+): Promise<CatalogWholesaleLine[]> {
+  return db.wholesaleOrderLineItem.findMany({
+    where: { orderId, lensProductPowerId: { not: null } },
+    orderBy: { createdAt: "asc" },
+    select: {
+      id: true, orderId: true, lensProductPowerId: true,
+      quantity: true, reservedQuantity: true, pickedQuantity: true,
+    },
+  });
+}
+
+function isCatalogNativeWholesale(
+  order: WholesaleOrderShape,
+  lines: readonly CatalogWholesaleLine[]
+): boolean {
+  return (
+    order.lineType === CartLineType.WHOLESALE &&
+    !order.lensProductPowerId &&
+    !getOrderLensId(order) &&
+    lines.length > 0
+  );
+}
+
 /** Units still held against inventory for open orders (reserved but not yet picked). */
 export async function getCommittedQuantity(lensType: LensType, lensId: string): Promise<number> {
   const field = lensIdField(lensType);
@@ -100,6 +144,12 @@ export async function fulfillOrderPick(
 ): Promise<Order> {
   if (order.lensProductPowerId) {
     return setOrderPickedQuantity(order, order.reservedQuantity, audit);
+  }
+  if (order.lineType === CartLineType.WHOLESALE && !getOrderLensId(order)) {
+    const wholesaleLines = await loadCatalogWholesaleLines(order.id);
+    if (isCatalogNativeWholesale(order, wholesaleLines)) {
+      return setOrderPickedQuantity(order, order.reservedQuantity, audit);
+    }
   }
   const lensId = getOrderLensId(order);
   const toPick = Math.max(0, order.reservedQuantity - order.pickedQuantity);
@@ -145,9 +195,37 @@ export async function setOrderPickedQuantity(
     const lensId = getOrderLensId(current);
     const clamped = Math.max(0, Math.min(current.quantity, Math.floor(newPickedQuantity)));
     const delta = clamped - current.pickedQuantity;
-    if (delta === 0 && !orderUpdate) return current;
+    const wholesaleCandidate =
+      current.lineType === CartLineType.WHOLESALE && !current.lensProductPowerId && !lensId;
+    // Wholesale always reconciles its lines even when the order total is unchanged,
+    // so legacy order-level picks cannot strand line reservations.
+    if (delta === 0 && !orderUpdate && !wholesaleCandidate) return current;
 
-    if (current.lensProductPowerId) {
+    const wholesaleLines = wholesaleCandidate
+      ? await loadCatalogWholesaleLines(current.id, tx)
+      : [];
+
+    let pickedForOrder = clamped;
+    if (isCatalogNativeWholesale(current, wholesaleLines)) {
+      // Distribute the order-level pick across lines (cart order, capped by
+      // each line's own reservation) so catalog stock moves per power.
+      let remaining = clamped;
+      pickedForOrder = 0;
+      for (const line of wholesaleLines) {
+        const lineTarget = Math.max(0, Math.min(line.reservedQuantity, remaining));
+        remaining -= lineTarget;
+        pickedForOrder += lineTarget;
+        await changeCatalogWholesaleLinePicked({
+          tx,
+          line,
+          newPickedQuantity: lineTarget,
+          actor: audit?.actorUserId
+            ? { actorType: "HUMAN", actorUserId: audit.actorUserId, actorName: audit.actorName ?? null }
+            : systemActor(),
+          request: audit?.request,
+        });
+      }
+    } else if (current.lensProductPowerId) {
       await changeCatalogOrderPicked({
         tx,
         order: current,
@@ -197,7 +275,7 @@ export async function setOrderPickedQuantity(
 
     const updated = await tx.order.update({
       where: { id: current.id },
-      data: { ...orderUpdate, pickedQuantity: clamped },
+      data: { ...orderUpdate, pickedQuantity: pickedForOrder },
     });
     if (updated.lineType === "RETAIL") {
       await tx.orderPowerVersion.updateMany({
@@ -212,9 +290,60 @@ export async function setOrderPickedQuantity(
   }, { maxWait: 10_000, timeout: 20_000 });
 }
 
+/** Pick/restore one catalog wholesale power without redistributing other lines. */
+export async function setCatalogWholesaleLinePickedQuantity(
+  orderId: string,
+  lineId: string,
+  target: number,
+  audit?: StockAuditOptions
+): Promise<Order> {
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
+    const order = await tx.order.findUnique({ where: { id: orderId } });
+    if (!order) throw new CatalogOrderStockError("Order not found.", 404, "ORDER_NOT_FOUND");
+    const pickableStatuses: OrderStatus[] = [
+      OrderStatus.PENDING, OrderStatus.PICKING,
+      OrderStatus.PARTIALLY_FULFILLED, OrderStatus.AWAITING_PROCUREMENT,
+    ];
+    if (!pickableStatuses.includes(order.status)) {
+      throw new CatalogOrderStockError("This order can no longer be picked.", 409, "PICK_NOT_ALLOWED");
+    }
+
+    const lines = await loadCatalogWholesaleLines(orderId, tx);
+    const lineCount = await tx.wholesaleOrderLineItem.count({ where: { orderId } });
+    if (!isCatalogNativeWholesale(order, lines) || lines.length !== lineCount) {
+      throw new CatalogOrderStockError("This is not a grouped catalog wholesale order.", 400, "NOT_CATALOG_WHOLESALE");
+    }
+    const plan = planWholesaleLinePick(lines, lineId, target);
+    if (!plan.ok) throw new CatalogOrderStockError(plan.message, plan.status, plan.code);
+    const { line, pickedQuantity } = plan;
+
+    await changeCatalogWholesaleLinePicked({
+      tx,
+      line,
+      newPickedQuantity: target,
+      actor: audit?.actorUserId
+        ? { actorType: "HUMAN", actorUserId: audit.actorUserId, actorName: audit.actorName ?? null }
+        : systemActor(),
+      request: audit?.request,
+    });
+    const updated = await tx.order.update({ where: { id: orderId }, data: { pickedQuantity } });
+    if (target !== line.pickedQuantity) {
+      await logOrderActivity(tx, {
+        orderId,
+        actorUserId: audit?.actorUserId,
+        action: "PICK_QTY_UPDATED",
+        message: `Wholesale power line picked quantity set to ${target}.`,
+        metadata: { lineId, lensProductPowerId: line.lensProductPowerId, pickedQuantity: target },
+      });
+    }
+    return updated;
+  }, { maxWait: 10_000, timeout: 20_000 });
+}
+
 /** Restore inventory when a picked order is cancelled or deleted. */
 export async function restorePickedStock(
-  order: Pick<Order, "lensType" | "singleVisionLensId" | "kryptokLensId" | "progressiveLensId" | "lensProductPowerId" | "reservedQuantity" | "pickedQuantity" | "id">,
+  order: Pick<Order, "lineType" | "lensType" | "singleVisionLensId" | "kryptokLensId" | "progressiveLensId" | "lensProductPowerId" | "reservedQuantity" | "pickedQuantity" | "id">,
   audit?: StockAuditOptions,
   db?: import("@prisma/client").Prisma.TransactionClient | typeof import("./prisma").prisma
 ) {
@@ -232,6 +361,27 @@ export async function restorePickedStock(
     if (db && db !== prisma) return restore(db as import("@prisma/client").Prisma.TransactionClient);
     return prisma.$transaction(restore, { maxWait: 10_000, timeout: 20_000 });
   }
+
+  const actor: AuditActor = audit?.actorUserId
+    ? { actorType: "HUMAN", actorUserId: audit.actorUserId, actorName: audit.actorName ?? null }
+    : systemActor();
+
+  if (order.lineType === CartLineType.WHOLESALE && !getOrderLensId(order)) {
+    const restoreWholesale = async (tx: import("@prisma/client").Prisma.TransactionClient) => {
+      const lines = await loadCatalogWholesaleLines(order.id, tx);
+      if (!isCatalogNativeWholesale(order, lines)) return;
+      for (const line of lines) {
+        await cancelCatalogWholesaleLineStock({ tx, line, actor, request: audit?.request });
+      }
+    };
+    if (db && db !== prisma) {
+      await restoreWholesale(db as import("@prisma/client").Prisma.TransactionClient);
+      return;
+    }
+    await prisma.$transaction(restoreWholesale, { maxWait: 10_000, timeout: 20_000 });
+    return;
+  }
+
   const lensId = getOrderLensId(order);
   if (!lensId || order.pickedQuantity <= 0) return;
   await incrementLensStock(
@@ -302,6 +452,70 @@ export async function fulfillProcurementOrder(orderId: string): Promise<Order | 
         activityMessage: `Catalog procurement coverage recalculated → ${nextStatus}`,
       });
       if (nextReserved >= live.quantity) {
+        await resolveOrderShortageRequests(orderId, live.quantity, tx);
+      }
+      return updated;
+    }, { maxWait: 10_000, timeout: 30_000 });
+  }
+
+  if (order.lineType === CartLineType.WHOLESALE && !getOrderLensId(order)) {
+    return prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
+      const live = await tx.order.findUniqueOrThrow({ where: { id: orderId } });
+      if (
+        live.lineType !== CartLineType.WHOLESALE ||
+        live.lensProductPowerId ||
+        getOrderLensId(live) ||
+        (live.status !== OrderStatus.AWAITING_PROCUREMENT &&
+          live.status !== OrderStatus.PARTIALLY_FULFILLED)
+      ) {
+        return live;
+      }
+      const lines = await loadCatalogWholesaleLines(orderId, tx);
+      if (!isCatalogNativeWholesale(live, lines)) return live;
+
+      let reservedTotal = 0;
+      let fullyCovered = true;
+      for (const line of lines) {
+        const powerId = line.lensProductPowerId!;
+        const leaf = await lockCatalogOrderPower(tx, powerId);
+        const committed = (await getCatalogReservedForPowers([powerId], tx)).get(powerId) ?? 0;
+        const available = Math.max(0, leaf.quantity - leaf.blockedQty - committed);
+        const nextReserved = Math.min(line.quantity, line.reservedQuantity + available);
+        reservedTotal += nextReserved;
+        if (nextReserved < line.quantity) fullyCovered = false;
+        if (nextReserved > line.reservedQuantity) {
+          await tx.wholesaleOrderLineItem.update({
+            where: { id: line.id }, data: { reservedQuantity: nextReserved },
+          });
+          await recordCatalogReservation({
+            tx, powerId, orderId, quantity: nextReserved - line.reservedQuantity,
+            onHand: leaf.quantity, actor: systemActor(),
+          });
+        }
+      }
+
+      const nextStatus = fullyCovered
+        ? OrderStatus.PENDING
+        : reservedTotal > 0
+          ? OrderStatus.PARTIALLY_FULFILLED
+          : OrderStatus.AWAITING_PROCUREMENT;
+      if (reservedTotal === live.reservedQuantity && nextStatus === live.status) return live;
+
+      const updated = await tx.order.update({
+        where: { id: orderId }, data: { reservedQuantity: reservedTotal, status: nextStatus },
+      });
+      await recordAuditEvent(tx, {
+        action: AuditAction.SYSTEM_ORDER_COVERAGE_RECALCULATED,
+        module: AuditModule.SYSTEM, entityType: "Order", entityId: orderId,
+        actor: systemActor(),
+        changes: [
+          ...singleChange("reservedQuantity", live.reservedQuantity, reservedTotal),
+          ...singleChange("status", live.status, nextStatus),
+        ],
+        activityMessage: `Wholesale catalog procurement coverage recalculated → ${nextStatus}`,
+      });
+      if (fullyCovered) {
         await resolveOrderShortageRequests(orderId, live.quantity, tx);
       }
       return updated;

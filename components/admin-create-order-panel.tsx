@@ -1,6 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState, useTransition } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useTransition,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -8,7 +16,9 @@ import {
   ArrowRight,
   Check,
   Loader2,
-  Search,
+  Plus,
+  ShoppingCart,
+  X,
 } from "lucide-react";
 import { AdminApiError } from "@/app/lib/admin-api";
 import { listActiveDeliveryServiceOptions } from "@/app/lib/admin-delivery";
@@ -16,42 +26,36 @@ import {
   createAdminCatalogStockOrder,
   createAdminRxOrder,
   searchAdminCatalogPowers,
+  formatMoney,
   type AdminCatalogPowerHit,
 } from "@/app/lib/admin-orders";
 import {
-  createWalkInCustomer,
-  fetchWalkInHistory,
-  lookupWalkInMobile,
-  sendWalkInMobileOtp,
-  verifyWalkInMobileOtp,
-  type AdminCustomer,
-} from "@/app/lib/admin-customers";
-import {
-  filterEligibleCreateOrderCustomers,
-  formatCustomerPickerLabel,
-  isEligibleCreateOrderCustomer,
   resolveCatalogLensSearchUi,
   type CreateOrderCustomerCandidate,
 } from "@/app/lib/admin-create-order-eligibility";
-import { formatMoney } from "@/app/lib/admin-orders";
-import { usePaginatedListState } from "@/app/lib/hooks/use-paginated-list-state";
-import { orderTotalFromPairPrice } from "@/app/lib/lens-pricing";
-
-type CatalogPowerHit = AdminCatalogPowerHit;
-import { useGetCustomers } from "@/app/lib/modules/customers/query/use-get-customers";
 import {
-  QueryEmptyState,
-  QueryErrorState,
-  QueryLoadMoreButton,
-} from "@/components/query-list-states";
+  addAdminCreateUiTab,
+  closeAdminCreateUiTab,
+  createDefaultAdminCreateSession,
+  getAdminCreateBrowserTabId,
+  mergeCartLine,
+  readAdminCreateSession,
+  tabCartLineCount,
+  updateUiFreezeAfterPlaceFail,
+  writeAdminCreateSession,
+  type AdminCreateSession,
+  type AdminCreateUiTab,
+  ADMIN_CREATE_MAX_UI_TABS,
+} from "@/app/lib/admin-create-order-session";
+import { orderTotalFromPairPrice } from "@/app/lib/lens-pricing";
+import { AdminCreateOrderCustomerPicker } from "@/components/admin-create-order-customer-picker";
+import { AdminCreateOrderFreezeBubble } from "@/components/admin-create-order-freeze-bubble";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AdminSelect } from "@/components/admin-select";
 import { cn } from "@/lib/utils";
 
-type Step = 1 | 2 | 3 | 4 | 5;
-
-type OrderChannel = "CATALOG" | "RX";
+type CatalogPowerHit = AdminCatalogPowerHit;
 
 type DeliveryServiceOption = {
   id: string;
@@ -63,13 +67,7 @@ type DeliveryServiceOption = {
   isActive?: boolean;
 };
 
-type CatalogDraft = {
-  power: CatalogPowerHit | null;
-  quantity: number;
-  stockMode: "LIVE" | "NON_LIVE";
-  notes: string;
-  deliveryServiceId: string;
-};
+type PanelMode = "catalog" | "rx";
 
 type RxDraft = {
   lensType: "single-vision" | "kryptok" | "progressive";
@@ -84,14 +82,6 @@ type RxDraft = {
   right: { sph: string; cyl: string; axis: string; add: string };
   left: { sph: string; cyl: string; axis: string; add: string };
 };
-
-const STEPS: { id: Step; label: string }[] = [
-  { id: 1, label: "Customer" },
-  { id: 2, label: "Type" },
-  { id: 3, label: "Build" },
-  { id: 4, label: "Review" },
-  { id: 5, label: "Confirm" },
-];
 
 const emptyRxEye = { sph: "0", cyl: "0", axis: "0", add: "" };
 
@@ -127,262 +117,90 @@ function parseEyeNumber(raw: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+function tabLabel(tab: AdminCreateUiTab): string {
+  if (tab.customer) {
+    const name =
+      tab.customer.businessName?.trim() ||
+      tab.customer.shopName?.trim() ||
+      tab.customer.name?.trim() ||
+      tab.customer.email;
+    const count = tabCartLineCount(tab);
+    return count > 0 ? `${name} (${count})` : name;
+  }
+  return tab.label;
+}
+
+function patchTab(
+  session: AdminCreateSession,
+  tabId: string,
+  patch: Partial<AdminCreateUiTab> | ((tab: AdminCreateUiTab) => AdminCreateUiTab)
+): AdminCreateSession {
+  return {
+    ...session,
+    tabs: session.tabs.map((t) => {
+      if (t.id !== tabId) return t;
+      return typeof patch === "function" ? patch(t) : { ...t, ...patch };
+    }),
+  };
+}
+
 export function AdminCreateOrderPanel() {
   const router = useRouter();
-  const [step, setStep] = useState<Step>(1);
-  const [customerQuery, setCustomerQuery] = useState("");
-  const [debouncedCustomerQ, setDebouncedCustomerQ] = useState("");
-  const [selectedCustomer, setSelectedCustomer] =
-    useState<CreateOrderCustomerCandidate | null>(null);
-  const [channel, setChannel] = useState<OrderChannel | null>(null);
-  const [catalog, setCatalog] = useState<CatalogDraft>({
-    power: null,
-    quantity: 1,
-    stockMode: "LIVE",
-    notes: "",
-    deliveryServiceId: "",
-  });
-  const [rx, setRx] = useState<RxDraft>(initialRxDraft);
+  const [panelMode, setPanelMode] = useState<PanelMode>("catalog");
+  const [browserTabId] = useState(() => getAdminCreateBrowserTabId());
+  const [session, setSession] = useState<AdminCreateSession>(
+    createDefaultAdminCreateSession
+  );
+  const [sessionReady, setSessionReady] = useState(false);
+
+  const activeTab =
+    session.tabs.find((t) => t.id === session.activeTabId) ?? session.tabs[0]!;
+
   const [lensSearch, setLensSearch] = useState("");
   const [lensHits, setLensHits] = useState<CatalogPowerHit[]>([]);
   const [lensLoading, setLensLoading] = useState(false);
+  const [pickPower, setPickPower] = useState<CatalogPowerHit | null>(null);
+  const [pickQty, setPickQty] = useState(1);
+  const [showQuickPower, setShowQuickPower] = useState(false);
+  const [quickPower, setQuickPower] = useState<CatalogPowerHit | null>(null);
+  const [quickQty, setQuickQty] = useState(1);
+  const [quickStockMode, setQuickStockMode] = useState<"LIVE" | "NON_LIVE">(
+    "LIVE"
+  );
+
   const [deliveryServices, setDeliveryServices] = useState<
     DeliveryServiceOption[]
   >([]);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const submitLockRef = useRef(false);
+  const [leafFrozenBanner, setLeafFrozenBanner] = useState<string | null>(null);
+  const [placing, setPlacing] = useState(false);
+  const placeLockRef = useRef(false);
   const [, startTransition] = useTransition();
 
-  const [customerMode, setCustomerMode] = useState<"search" | "walkin">(
-    "search"
-  );
-  const [walkInMobile, setWalkInMobile] = useState("");
-  const [walkInCode, setWalkInCode] = useState("");
-  const [walkInName, setWalkInName] = useState("");
-  const [walkInShop, setWalkInShop] = useState("");
-  const [walkInSessionId, setWalkInSessionId] = useState<string | null>(null);
-  const [walkInChallengeId, setWalkInChallengeId] = useState<string | null>(
-    null
-  );
-  const [walkInPhase, setWalkInPhase] = useState<
-    "idle" | "need_otp" | "need_create"
-  >("idle");
-  const [walkInBusy, setWalkInBusy] = useState(false);
-  const [walkInError, setWalkInError] = useState<string | null>(null);
-  const [walkInHistory, setWalkInHistory] = useState<AdminCustomer[]>([]);
-  const [walkInHistoryLoading, setWalkInHistoryLoading] = useState(false);
+  const [rxStep, setRxStep] = useState<1 | 2 | 3 | 4>(1);
+  const [rxCustomer, setRxCustomer] =
+    useState<CreateOrderCustomerCandidate | null>(null);
+  const [rx, setRx] = useState<RxDraft>(initialRxDraft);
+  const [rxSubmitting, setRxSubmitting] = useState(false);
+  const rxLockRef = useRef(false);
 
   useEffect(() => {
-    const t = window.setTimeout(
-      () => setDebouncedCustomerQ(customerQuery.trim()),
-      300
-    );
-    return () => window.clearTimeout(t);
-  }, [customerQuery]);
-
-  const {
-    page: customerPage,
-    setPage: setCustomerPage,
-    items: customers,
-    onPageSuccess: onCustomersPageSuccess,
-    acknowledgeCurrentKey: acknowledgeCustomersKey,
-  } = usePaginatedListState<CreateOrderCustomerCandidate>(debouncedCustomerQ);
-
-  const {
-    data: customersPage,
-    loading: customersLoading,
-    refreshing: customersRefreshing,
-    error: customersQueryError,
-    refetch: refetchCustomers,
-  } = useGetCustomers(
-    {
-      status: "orderable",
-      page: customerPage,
-      limit: 30,
-      q: debouncedCustomerQ || undefined,
-    },
-    {
-      onSuccess: (page) => {
-        onCustomersPageSuccess({
-          page: page.page,
-          items: filterEligibleCreateOrderCustomers(
-            page.items as CreateOrderCustomerCandidate[]
-          ),
-        });
-      },
-      onError: () => acknowledgeCustomersKey(),
-    }
-  );
-
-  const customersError = customersQueryError?.message ?? null;
-  const customersHasMore = Boolean(customersPage?.hasMore);
+    setSession(readAdminCreateSession(browserTabId));
+    setSessionReady(true);
+  }, [browserTabId]);
 
   useEffect(() => {
-    if (customerMode !== "walkin") return;
-    let cancelled = false;
-    setWalkInHistoryLoading(true);
-    void fetchWalkInHistory({ page: 1, limit: 20 })
-      .then((page) => {
-        if (!cancelled) setWalkInHistory(page.items);
-      })
-      .catch(() => {
-        if (!cancelled) setWalkInHistory([]);
-      })
-      .finally(() => {
-        if (!cancelled) setWalkInHistoryLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [customerMode]);
-
-  function selectWalkInCustomer(customer: AdminCustomer) {
-    if (!isEligibleCreateOrderCustomer(customer)) {
-      setWalkInError("This customer is not eligible for create-order.");
-      return;
-    }
-    setSelectedCustomer(customer);
-    setCustomerMode("search");
-    setWalkInPhase("idle");
-    setCustomerPage(1);
-    void refetchCustomers();
-  }
-
-  async function handleWalkInLookup() {
-    setWalkInError(null);
-    setWalkInBusy(true);
-    setWalkInPhase("idle");
-    setWalkInChallengeId(null);
-    setWalkInSessionId(null);
-    setWalkInCode("");
-    try {
-      const result = await lookupWalkInMobile(walkInMobile.trim());
-      setWalkInMobile(result.mobileNumber || walkInMobile.trim());
-      if (result.kind === "path_a") {
-        setWalkInError(
-          result.message ??
-            "This mobile is a self-signup customer. Use Search instead."
-        );
-        return;
-      }
-      if (result.kind === "staff_created" && !result.orderable) {
-        setWalkInError(
-          result.message ?? "This customer cannot be used for walk-in."
-        );
-        return;
-      }
-      if (
-        result.kind === "staff_created" &&
-        result.skipOtp &&
-        result.customer
-      ) {
-        selectWalkInCustomer(result.customer);
-        return;
-      }
-      setWalkInPhase("need_otp");
-    } catch (err) {
-      setWalkInError(
-        err instanceof AdminApiError ? err.message : "Failed to look up mobile."
-      );
-    } finally {
-      setWalkInBusy(false);
-    }
-  }
-
-  async function handleWalkInSendOtp() {
-    setWalkInError(null);
-    setWalkInBusy(true);
-    try {
-      const res = await sendWalkInMobileOtp(walkInMobile.trim());
-      setWalkInSessionId(res.providerSessionId);
-      setWalkInMobile(res.mobileNumber);
-    } catch (err) {
-      setWalkInError(
-        err instanceof AdminApiError ? err.message : "Failed to send OTP."
-      );
-    } finally {
-      setWalkInBusy(false);
-    }
-  }
-
-  async function handleWalkInVerifyOtp() {
-    setWalkInError(null);
-    setWalkInBusy(true);
-    try {
-      const res = await verifyWalkInMobileOtp({
-        mobileNumber: walkInMobile.trim(),
-        code: walkInCode.trim(),
-        sessionId: walkInSessionId,
-      });
-      setWalkInChallengeId(res.challengeId);
-      setWalkInMobile(res.mobileNumber);
-      if (res.walkInKind === "path_a" || res.code === "WALK_IN_PATH_A") {
-        setWalkInError(
-          res.message ??
-            "This mobile is a self-signup customer. Use Search instead."
-        );
-        setWalkInPhase("idle");
-        return;
-      }
-      if (res.code === "WALK_IN_NOT_ORDERABLE") {
-        setWalkInError(
-          res.message ?? "This customer cannot be used for walk-in."
-        );
-        setWalkInPhase("idle");
-        return;
-      }
-      if (res.user && isEligibleCreateOrderCustomer(res.user)) {
-        selectWalkInCustomer(res.user);
-        return;
-      }
-      setWalkInPhase("need_create");
-    } catch (err) {
-      setWalkInError(
-        err instanceof AdminApiError ? err.message : "Failed to verify OTP."
-      );
-    } finally {
-      setWalkInBusy(false);
-    }
-  }
-
-  async function handleWalkInCreate() {
-    if (!walkInChallengeId) {
-      setWalkInError("Verify mobile OTP first.");
-      return;
-    }
-    setWalkInError(null);
-    setWalkInBusy(true);
-    try {
-      const customer = await createWalkInCustomer({
-        mobileNumber: walkInMobile.trim(),
-        challengeId: walkInChallengeId,
-        name: walkInName.trim() || undefined,
-        shopName: walkInShop.trim() || undefined,
-      });
-      selectWalkInCustomer(customer);
-    } catch (err) {
-      setWalkInError(
-        err instanceof AdminApiError
-          ? err.message
-          : "Failed to create walk-in customer."
-      );
-    } finally {
-      setWalkInBusy(false);
-    }
-  }
+    if (!sessionReady) return;
+    writeAdminCreateSession(browserTabId, session);
+  }, [session, browserTabId, sessionReady]);
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const list = await listActiveDeliveryServiceOptions();
-        if (cancelled) return;
-        setDeliveryServices(list);
-      } catch {
-        /* delivery optional at create for some flows */
-      }
-    })();
+    void listActiveDeliveryServiceOptions()
+      .then((list) => {
+        if (!cancelled) setDeliveryServices(list);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -395,8 +213,11 @@ export function AdminCreateOrderPanel() {
   });
 
   useEffect(() => {
-    if (step !== 3 || channel !== "CATALOG") return;
-    if (!lensSearchUi.queryReady) return;
+    if (panelMode !== "catalog") return;
+    if (!lensSearchUi.queryReady) {
+      setLensHits([]);
+      return;
+    }
     const q = lensSearch.trim();
     let cancelled = false;
     const handle = window.setTimeout(() => {
@@ -419,135 +240,718 @@ export function AdminCreateOrderPanel() {
       cancelled = true;
       window.clearTimeout(handle);
     };
-  }, [step, channel, lensSearch, lensSearchUi.queryReady]);
+  }, [panelMode, lensSearch, lensSearchUi.queryReady]);
 
-  function goNext() {
+  const setActiveTab = useCallback((tabId: string) => {
+    setSession((s) => ({ ...s, activeTabId: tabId }));
+    setPickPower(null);
+    setLensSearch("");
     setSubmitError(null);
-    if (step === 1 && !selectedCustomer) {
-      setSubmitError("Select an eligible customer to continue.");
-      return;
-    }
-    if (step === 2 && !channel) {
-      setSubmitError("Choose an order type.");
-      return;
-    }
-    if (step === 3) {
-      if (channel === "CATALOG") {
-        if (!catalog.power) {
-          setSubmitError("Select a catalog stock leaf.");
-          return;
-        }
-        if (!Number.isInteger(catalog.quantity) || catalog.quantity <= 0) {
-          setSubmitError("Quantity must be a positive whole number.");
-          return;
-        }
-        if (catalog.stockMode === "LIVE" && catalog.quantity > catalog.power.available) {
-          setSubmitError("LIVE mode requires quantity ≤ available stock (or switch to NON_LIVE).");
-          return;
-        }
-      }
-      if (channel === "RX") {
-        const rightSph = parseEyeNumber(rx.right.sph);
-        const leftSph = parseEyeNumber(rx.left.sph);
-        if ((rx.orderFor === "both" || rx.orderFor === "right") && rightSph == null) {
-          setSubmitError("Right eye SPH is required.");
-          return;
-        }
-        if ((rx.orderFor === "both" || rx.orderFor === "left") && leftSph == null) {
-          setSubmitError("Left eye SPH is required.");
-          return;
-        }
-      }
-    }
-    setStep((s) => (s < 5 ? ((s + 1) as Step) : s));
-  }
+    setLeafFrozenBanner(null);
+  }, []);
 
-  function goBack() {
-    setSubmitError(null);
-    setStep((s) => (s > 1 ? ((s - 1) as Step) : s));
-  }
-
-  async function confirmPlace() {
-    if (submitLockRef.current || submitting || !selectedCustomer || !channel) {
-      return;
-    }
-    submitLockRef.current = true;
-    setSubmitting(true);
-    setSubmitError(null);
-    try {
-      if (channel === "CATALOG" && catalog.power) {
-        const res = await createAdminCatalogStockOrder({
-          userId: selectedCustomer.id,
-          lensProductPowerId: catalog.power.id,
-          quantity: catalog.quantity,
-          stockMode: catalog.stockMode,
-          notes: catalog.notes.trim() || undefined,
-          deliveryServiceId: catalog.deliveryServiceId || undefined,
-        });
-        router.push(`/orders/${res.order.id}`);
-        return;
-      }
-
-      if (channel === "RX") {
-        const prescription: Record<string, unknown> = {};
-        if (rx.orderFor === "both" || rx.orderFor === "right") {
-          prescription.right = {
-            sph: Number(rx.right.sph),
-            cyl: Number(rx.right.cyl),
-            axis: Number(rx.right.axis),
-            add: rx.right.add.trim() ? Number(rx.right.add) : null,
-          };
-        }
-        if (rx.orderFor === "both" || rx.orderFor === "left") {
-          prescription.left = {
-            sph: Number(rx.left.sph),
-            cyl: Number(rx.left.cyl),
-            axis: Number(rx.left.axis),
-            add: rx.left.add.trim() ? Number(rx.left.add) : null,
-          };
-        }
-        const res = await createAdminRxOrder({
-          userId: selectedCustomer.id,
-          lensType: rx.lensType,
-          orderFor: rx.orderFor,
-          quantity: rx.quantity,
-          feature: rx.feature,
-          lensIndex: rx.lensIndex,
-          coating: rx.coating,
-          productName: rx.productName.trim() || undefined,
-          remarks: rx.remarks.trim() || undefined,
-          deliveryServiceId: rx.deliveryServiceId || undefined,
-          prescription,
-        });
-        router.push(`/orders/${res.order.id}`);
-        return;
-      }
-    } catch (err) {
-      submitLockRef.current = false;
-      setSubmitting(false);
-      setSubmitError(
-        err instanceof AdminApiError
-          ? err.message
-          : "Could not place the order. Your entries are preserved — fix and retry."
+  function requestCustomerChange(customer: CreateOrderCustomerCandidate | null) {
+    const hasCart = activeTab.lines.length > 0;
+    if (
+      hasCart &&
+      customer?.id !== activeTab.customer?.id &&
+      activeTab.customer != null
+    ) {
+      const ok = window.confirm(
+        "This tab has cart lines. Change customer and discard the cart?"
+      );
+      if (!ok) return;
+      setSession((s) =>
+        patchTab(s, activeTab.id, {
+          customer,
+          lines: [],
+          uiFreezeQty: {},
+          label: customer
+            ? tabLabel({ ...activeTab, customer, lines: [] })
+            : activeTab.label,
+        })
       );
       return;
     }
+    setSession((s) =>
+      patchTab(s, activeTab.id, {
+        customer,
+        label: customer
+          ? tabLabel({ ...activeTab, customer })
+          : activeTab.label,
+      })
+    );
   }
 
-  const catalogTotal =
-    catalog.power != null
-      ? orderTotalFromPairPrice(
-          Number(catalog.power.price),
-          Number(catalog.quantity)
-        )
-      : 0;
+  function handleAddToCart() {
+    if (!pickPower) {
+      setSubmitError("Select a power to add.");
+      return;
+    }
+    if (!Number.isInteger(pickQty) || pickQty <= 0) {
+      setSubmitError("Quantity must be a positive whole number.");
+      return;
+    }
+    if (
+      activeTab.stockMode === "LIVE" &&
+      pickQty > pickPower.available
+    ) {
+      const available = pickPower.available;
+      setSubmitError(
+        available === 0
+          ? "No stock available for this power in LIVE mode. Lower the quantity, or switch Stock mode to NON_LIVE to order with procurement."
+          : `Only ${available} available in LIVE mode (you asked for ${pickQty}). Lower the quantity, or switch Stock mode to NON_LIVE to order the shortage via procurement.`
+      );
+      return;
+    }
+    setSubmitError(null);
+    setLeafFrozenBanner(null);
+    setSession((s) =>
+      patchTab(s, activeTab.id, (tab) => mergeCartLine(tab, pickPower, pickQty))
+    );
+    setPickPower(null);
+    setPickQty(1);
+  }
+
+  function removeCartLine(powerId: string) {
+    setSession((s) =>
+      patchTab(s, activeTab.id, (tab) => {
+        const lines = tab.lines.filter((l) => l.powerId !== powerId);
+        const { [powerId]: _drop, ...uiFreezeQty } = tab.uiFreezeQty;
+        return { ...tab, lines, uiFreezeQty };
+      })
+    );
+  }
+
+  function dismissFreezePower(powerId: string) {
+    setSession((s) =>
+      patchTab(s, activeTab.id, (tab) => {
+        const { [powerId]: _drop, ...uiFreezeQty } = tab.uiFreezeQty;
+        return { ...tab, uiFreezeQty };
+      })
+    );
+  }
+
+  async function placeCatalogBatch() {
+    if (placeLockRef.current || placing) return;
+    if (!activeTab.customer) {
+      setSubmitError("Select a customer for this tab.");
+      return;
+    }
+    if (activeTab.lines.length === 0) {
+      setSubmitError("Add at least one catalog line to the cart.");
+      return;
+    }
+    placeLockRef.current = true;
+    setPlacing(true);
+    setSubmitError(null);
+    setLeafFrozenBanner(null);
+
+    const checkoutBatchId = `admin_batch_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const failures: string[] = [];
+    let firstOrderId: string | null = null;
+    let successCount = 0;
+
+    for (const line of activeTab.lines) {
+      try {
+        const res = await createAdminCatalogStockOrder({
+          userId: activeTab.customer.id,
+          lensProductPowerId: line.powerId,
+          quantity: line.quantity,
+          stockMode: activeTab.stockMode,
+          notes: activeTab.notes.trim() || undefined,
+          deliveryServiceId: activeTab.deliveryServiceId || undefined,
+          checkoutBatchId,
+        });
+        successCount += 1;
+        if (!firstOrderId) firstOrderId = res.order.id;
+      } catch (err) {
+        const message =
+          err instanceof AdminApiError ? err.message : "Place failed.";
+        failures.push(`${powerLabel(line.power)}: ${message}`);
+        if (err instanceof AdminApiError && err.code === "LEAF_FROZEN") {
+          setLeafFrozenBanner(
+            message ||
+              "This power is under stock-check freeze. Resolve the freeze session or remove the line."
+          );
+          setSession((s) =>
+            patchTab(s, activeTab.id, (tab) =>
+              updateUiFreezeAfterPlaceFail(tab, line.powerId, line.power.available)
+            )
+          );
+          try {
+            const refresh = await searchAdminCatalogPowers({
+              q: line.power.skuCode || line.power.name,
+              page: 1,
+              limit: 5,
+            });
+            const hit = refresh.items?.find((h) => h.id === line.powerId);
+            if (hit) {
+              setSession((s) =>
+                patchTab(s, activeTab.id, (tab) => ({
+                  ...tab,
+                  lines: tab.lines.map((l) =>
+                    l.powerId === line.powerId ? { ...l, power: hit } : l
+                  ),
+                }))
+              );
+            }
+          } catch {
+            /* refresh optional */
+          }
+        }
+      }
+    }
+
+    placeLockRef.current = false;
+    setPlacing(false);
+
+    if (successCount > 0) {
+      setSession((s) =>
+        patchTab(s, activeTab.id, {
+          lines: [],
+          uiFreezeQty: {},
+          notes: "",
+        })
+      );
+      if (firstOrderId) {
+        router.push(`/orders/${firstOrderId}`);
+        return;
+      }
+    }
+
+    if (failures.length > 0) {
+      setSubmitError(failures.join(" "));
+    }
+  }
+
+  async function placeQuickPower() {
+    if (!activeTab.customer || !quickPower) {
+      setSubmitError("Customer and power required.");
+      return;
+    }
+    if (!Number.isInteger(quickQty) || quickQty <= 0) {
+      setSubmitError("Invalid quantity.");
+      return;
+    }
+    setPlacing(true);
+    setSubmitError(null);
+    setLeafFrozenBanner(null);
+    try {
+      const res = await createAdminCatalogStockOrder({
+        userId: activeTab.customer.id,
+        lensProductPowerId: quickPower.id,
+        quantity: quickQty,
+        stockMode: quickStockMode,
+        notes: activeTab.notes.trim() || undefined,
+        deliveryServiceId: activeTab.deliveryServiceId || undefined,
+      });
+      router.push(`/orders/${res.order.id}`);
+    } catch (err) {
+      if (err instanceof AdminApiError && err.code === "LEAF_FROZEN") {
+        setLeafFrozenBanner(err.message);
+      }
+      setSubmitError(
+        err instanceof AdminApiError ? err.message : "Could not place order."
+      );
+    } finally {
+      setPlacing(false);
+    }
+  }
+
+  const cartTotal = activeTab.lines.reduce(
+    (sum, l) =>
+      sum + orderTotalFromPairPrice(Number(l.power.price), l.quantity),
+    0
+  );
+
+  if (panelMode === "rx") {
+    return (
+      <AdminCreateOrderRxWizard
+        step={rxStep}
+        setStep={setRxStep}
+        customer={rxCustomer}
+        setCustomer={setRxCustomer}
+        rx={rx}
+        setRx={setRx}
+        deliveryServices={deliveryServices}
+        submitting={rxSubmitting}
+        submitError={submitError}
+        setSubmitError={setSubmitError}
+        onBackToCatalog={() => {
+          setPanelMode("catalog");
+          setSubmitError(null);
+        }}
+        onConfirm={async () => {
+          if (rxLockRef.current || rxSubmitting || !rxCustomer) return;
+          rxLockRef.current = true;
+          setRxSubmitting(true);
+          setSubmitError(null);
+          try {
+            const prescription: Record<string, unknown> = {};
+            if (rx.orderFor === "both" || rx.orderFor === "right") {
+              prescription.right = {
+                sph: Number(rx.right.sph),
+                cyl: Number(rx.right.cyl),
+                axis: Number(rx.right.axis),
+                add: rx.right.add.trim() ? Number(rx.right.add) : null,
+              };
+            }
+            if (rx.orderFor === "both" || rx.orderFor === "left") {
+              prescription.left = {
+                sph: Number(rx.left.sph),
+                cyl: Number(rx.left.cyl),
+                axis: Number(rx.left.axis),
+                add: rx.left.add.trim() ? Number(rx.left.add) : null,
+              };
+            }
+            const res = await createAdminRxOrder({
+              userId: rxCustomer.id,
+              lensType: rx.lensType,
+              orderFor: rx.orderFor,
+              quantity: rx.quantity,
+              feature: rx.feature,
+              lensIndex: rx.lensIndex,
+              coating: rx.coating,
+              productName: rx.productName.trim() || undefined,
+              remarks: rx.remarks.trim() || undefined,
+              deliveryServiceId: rx.deliveryServiceId || undefined,
+              prescription,
+            });
+            router.push(`/orders/${res.order.id}`);
+          } catch (err) {
+            rxLockRef.current = false;
+            setRxSubmitting(false);
+            setSubmitError(
+              err instanceof AdminApiError
+                ? err.message
+                : "Could not place RX order."
+            );
+          }
+        }}
+      />
+    );
+  }
+
+  return (
+    <div className="relative mx-auto flex max-w-4xl flex-col gap-4 pb-24">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 overflow-x-auto rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-2">
+          {session.tabs.map((tab) => {
+            const isActive = tab.id === session.activeTabId;
+            return (
+              <div
+                key={tab.id}
+                className={cn(
+                  "flex max-w-[14rem] items-center gap-1 rounded-xl pr-1",
+                  isActive
+                    ? "bg-(--brand-primary)/15"
+                    : "hover:bg-(--brand-primary)/5"
+                )}
+              >
+                <button
+                  type="button"
+                  className={cn(
+                    "min-w-0 truncate rounded-xl px-3 py-1.5 text-xs font-bold",
+                    isActive
+                      ? "text-(--brand-primary)"
+                      : "text-(--brand-text-muted)"
+                  )}
+                  onClick={() => setActiveTab(tab.id)}
+                >
+                  {tabLabel(tab)}
+                </button>
+                {session.tabs.length > 1 ? (
+                  <button
+                    type="button"
+                    className="rounded-md p-1 text-(--brand-text-muted) hover:text-(--brand-text)"
+                    aria-label="Close tab"
+                    onClick={() => {
+                      setSession((s) => closeAdminCreateUiTab(s, tab.id));
+                      if (tab.id === session.activeTabId) {
+                        setPickPower(null);
+                        setLensSearch("");
+                      }
+                    }}
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="rounded-xl"
+            disabled={session.tabs.length >= ADMIN_CREATE_MAX_UI_TABS}
+            onClick={() => {
+              setSession((s) => addAdminCreateUiTab(s) ?? s);
+            }}
+          >
+            <Plus className="size-4" /> New tab
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="rounded-xl"
+            onClick={() => {
+              setPanelMode("rx");
+              setRxStep(1);
+              setSubmitError(null);
+            }}
+          >
+            RX prescription
+          </Button>
+        </div>
+      </div>
+
+      {leafFrozenBanner ? (
+        <div
+          className="rounded-xl border border-amber-500/50 bg-amber-500/15 px-4 py-3 text-sm text-amber-950 dark:text-amber-100"
+          role="alert"
+        >
+          <strong>Stock-check freeze:</strong> {leafFrozenBanner}
+        </div>
+      ) : null}
+
+      {submitError ? (
+        <div className="auth-alert-error" role="alert">
+          {submitError}
+        </div>
+      ) : null}
+
+      <section className="rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-5 shadow-(--brand-card-shadow) sm:p-6">
+        <AdminCreateOrderCustomerPicker
+          selectedCustomer={activeTab.customer}
+          onSelectCustomer={requestCustomerChange}
+        />
+      </section>
+
+      <div className="grid gap-4 lg:grid-cols-[1fr_minmax(0,18rem)]">
+        <section className="space-y-4 rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-5 sm:p-6">
+          <div>
+            <h2 className="text-lg font-extrabold text-(--brand-text)">
+              Catalog shop
+            </h2>
+            <p className="mt-1 text-sm text-(--brand-text-muted)">
+              Search powers, set qty, add to this tab&apos;s cart, then place a
+              batch via catalog checkout (LIVE default; NON_LIVE admin-only).
+            </p>
+          </div>
+
+          <label className="block text-sm font-semibold text-(--brand-label)">
+            Stock mode (this tab)
+            <select
+              className="mt-1 block h-11 w-full rounded-xl border border-(--brand-input-border) bg-(--brand-card) px-3"
+              value={activeTab.stockMode}
+              onChange={(e) =>
+                setSession((s) =>
+                  patchTab(s, activeTab.id, {
+                    stockMode: e.target.value as "LIVE" | "NON_LIVE",
+                  })
+                )
+              }
+            >
+              <option value="LIVE">LIVE — available stock</option>
+              <option value="NON_LIVE">NON_LIVE — procure shortage (admin)</option>
+            </select>
+          </label>
+
+          <Input
+            value={lensSearch}
+            onChange={(e) => setLensSearch(e.target.value)}
+            placeholder="Search SKU, name, power… (2+ chars)"
+            className="h-11 rounded-xl"
+          />
+          {lensSearchUi.loading ? (
+            <p className="flex items-center gap-2 text-sm text-(--brand-text-muted)">
+              <Loader2 className="size-4 animate-spin" /> Searching…
+            </p>
+          ) : null}
+
+          <ul className="max-h-64 space-y-2 overflow-y-auto">
+            {lensSearchUi.hits.map((power) => (
+              <li key={power.id}>
+                <button
+                  type="button"
+                  onClick={() => setPickPower(power)}
+                  className={cn(
+                    "w-full rounded-xl border px-3 py-2 text-left text-sm transition",
+                    pickPower?.id === power.id
+                      ? "border-(--brand-primary) bg-(--brand-primary)/10"
+                      : "border-(--brand-card-border) hover:bg-(--brand-primary)/5"
+                  )}
+                >
+                  <div className="font-semibold text-(--brand-text)">
+                    {powerLabel(power)}
+                  </div>
+                  <div className="text-xs text-(--brand-text-muted)">
+                    {formatMoney(power.price)} / pair · {power.available}{" "}
+                    available
+                  </div>
+                </button>
+              </li>
+            ))}
+          </ul>
+
+          {pickPower ? (
+            <div className="flex flex-wrap items-end gap-3 rounded-xl border border-(--brand-card-border) p-3">
+              <label className="text-sm font-semibold text-(--brand-label)">
+                Qty
+                <Input
+                  type="number"
+                  min={1}
+                  className="mt-1 h-10 w-24 rounded-xl"
+                  value={pickQty}
+                  onChange={(e) =>
+                    setPickQty(Math.max(1, Math.round(Number(e.target.value) || 1)))
+                  }
+                />
+              </label>
+              <Button
+                type="button"
+                className="h-10 rounded-xl bg-(--brand-primary) font-bold"
+                onClick={handleAddToCart}
+              >
+                Add to cart
+              </Button>
+            </div>
+          ) : null}
+
+          <DeliverySelect
+            value={activeTab.deliveryServiceId}
+            services={deliveryServices}
+            onChange={(id) =>
+              setSession((s) =>
+                patchTab(s, activeTab.id, { deliveryServiceId: id })
+              )
+            }
+          />
+          <label className="block text-sm font-semibold text-(--brand-label)">
+            Order notes (optional)
+            <Input
+              value={activeTab.notes}
+              onChange={(e) =>
+                setSession((s) =>
+                  patchTab(s, activeTab.id, { notes: e.target.value })
+                )
+              }
+              className="mt-1 h-11 rounded-xl"
+            />
+          </label>
+
+          <div className="border-t border-(--brand-card-border) pt-4">
+            <button
+              type="button"
+              className="text-xs font-bold uppercase tracking-wide text-(--brand-primary)"
+              onClick={() => setShowQuickPower((v) => !v)}
+            >
+              {showQuickPower ? "Hide" : "Show"} quick power (single line)
+            </button>
+            {showQuickPower ? (
+              <div className="mt-3 space-y-3 rounded-xl border border-dashed border-(--brand-card-border) p-3">
+                <p className="text-xs text-(--brand-text-muted)">
+                  Escape hatch: place one catalog line without using the cart.
+                </p>
+                <Input
+                  value={lensSearch}
+                  onChange={(e) => setLensSearch(e.target.value)}
+                  placeholder="Search then pick below"
+                  className="h-10 rounded-xl"
+                />
+                <select
+                  className="block h-10 w-full rounded-xl border border-(--brand-input-border) bg-(--brand-card) px-3 text-sm"
+                  value={quickPower?.id ?? ""}
+                  onChange={(e) => {
+                    const hit = lensHits.find((h) => h.id === e.target.value);
+                    setQuickPower(hit ?? null);
+                  }}
+                >
+                  <option value="">Select hit…</option>
+                  {lensHits.map((h) => (
+                    <option key={h.id} value={h.id}>
+                      {powerLabel(h)}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex flex-wrap gap-2">
+                  <Input
+                    type="number"
+                    min={1}
+                    className="h-10 w-24 rounded-xl"
+                    value={quickQty}
+                    onChange={(e) =>
+                      setQuickQty(Math.max(1, Math.round(Number(e.target.value) || 1)))
+                    }
+                  />
+                  <select
+                    className="h-10 rounded-xl border border-(--brand-input-border) bg-(--brand-card) px-2 text-sm"
+                    value={quickStockMode}
+                    onChange={(e) =>
+                      setQuickStockMode(e.target.value as "LIVE" | "NON_LIVE")
+                    }
+                  >
+                    <option value="LIVE">LIVE</option>
+                    <option value="NON_LIVE">NON_LIVE</option>
+                  </select>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={placing}
+                    className="h-10 rounded-xl"
+                    onClick={() => void placeQuickPower()}
+                  >
+                    Place line
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </section>
+
+        <aside className="flex flex-col gap-3 rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-4">
+          <div className="flex items-center gap-2 font-extrabold text-(--brand-text)">
+            <ShoppingCart className="size-4" /> Cart
+          </div>
+          {activeTab.lines.length === 0 ? (
+            <p className="text-sm text-(--brand-text-muted)">No lines yet.</p>
+          ) : (
+            <ul className="max-h-72 space-y-2 overflow-y-auto text-sm">
+              {activeTab.lines.map((line) => (
+                <li
+                  key={line.powerId}
+                  className="rounded-lg border border-(--brand-card-border) px-2 py-2"
+                >
+                  <div className="font-semibold text-(--brand-text)">
+                    {line.quantity} × {line.power.name || line.power.skuCode}
+                  </div>
+                  <div className="text-xs text-(--brand-text-muted)">
+                    {formatMoney(
+                      orderTotalFromPairPrice(
+                        Number(line.power.price),
+                        line.quantity
+                      )
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="mt-1 text-xs font-semibold text-(--brand-danger)"
+                    onClick={() => removeCartLine(line.powerId)}
+                  >
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="border-t border-(--brand-card-border) pt-3 text-sm font-semibold text-(--brand-text)">
+            Est. total: {formatMoney(cartTotal)}
+          </div>
+          <Button
+            type="button"
+            disabled={placing || activeTab.lines.length === 0}
+            className="h-11 w-full rounded-xl bg-(--brand-primary) font-extrabold text-(--brand-primary-text)"
+            onClick={() => void placeCatalogBatch()}
+          >
+            {placing ? (
+              <>
+                <Loader2 className="size-4 animate-spin" /> Placing…
+              </>
+            ) : (
+              <>
+                <Check className="size-4" /> Place catalog batch
+              </>
+            )}
+          </Button>
+          <Button asChild variant="outline" className="h-10 rounded-xl">
+            <Link href="/orders">
+              <ArrowLeft className="size-4" /> Back to orders
+            </Link>
+          </Button>
+        </aside>
+      </div>
+
+      <AdminCreateOrderFreezeBubble
+        tab={activeTab}
+        onDismissPower={dismissFreezePower}
+      />
+    </div>
+  );
+}
+
+type RxWizardProps = {
+  step: 1 | 2 | 3 | 4;
+  setStep: (s: 1 | 2 | 3 | 4) => void;
+  customer: CreateOrderCustomerCandidate | null;
+  setCustomer: (c: CreateOrderCustomerCandidate | null) => void;
+  rx: RxDraft;
+  setRx: Dispatch<SetStateAction<RxDraft>>;
+  deliveryServices: DeliveryServiceOption[];
+  submitting: boolean;
+  submitError: string | null;
+  setSubmitError: (m: string | null) => void;
+  onBackToCatalog: () => void;
+  onConfirm: () => void;
+};
+
+function AdminCreateOrderRxWizard({
+  step,
+  setStep,
+  customer,
+  setCustomer,
+  rx,
+  setRx,
+  deliveryServices,
+  submitting,
+  submitError,
+  setSubmitError,
+  onBackToCatalog,
+  onConfirm,
+}: RxWizardProps) {
+  const STEPS = [
+    { id: 1 as const, label: "Customer" },
+    { id: 2 as const, label: "RX build" },
+    { id: 3 as const, label: "Review" },
+    { id: 4 as const, label: "Confirm" },
+  ];
+
+  function goNext() {
+    setSubmitError(null);
+    if (step === 1 && !customer) {
+      setSubmitError("Select a customer.");
+      return;
+    }
+    if (step === 2) {
+      const rightSph = parseEyeNumber(rx.right.sph);
+      const leftSph = parseEyeNumber(rx.left.sph);
+      if ((rx.orderFor === "both" || rx.orderFor === "right") && rightSph == null) {
+        setSubmitError("Right eye SPH is required.");
+        return;
+      }
+      if ((rx.orderFor === "both" || rx.orderFor === "left") && leftSph == null) {
+        setSubmitError("Left eye SPH is required.");
+        return;
+      }
+    }
+    setStep(step < 4 ? ((step + 1) as 1 | 2 | 3 | 4) : step);
+  }
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-4">
-      <nav
-        aria-label="Create order steps"
-        className="flex flex-wrap gap-2 rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-3"
+      <Button
+        type="button"
+        variant="ghost"
+        className="w-fit rounded-xl"
+        onClick={onBackToCatalog}
       >
+        <ArrowLeft className="size-4" /> Back to catalog shop
+      </Button>
+      <nav className="flex flex-wrap gap-2 rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-3">
         {STEPS.map((s) => (
           <button
             key={s.id}
@@ -560,7 +964,7 @@ export function AdminCreateOrderPanel() {
               }
             }}
             className={cn(
-              "rounded-xl px-3 py-1.5 text-xs font-bold uppercase tracking-wide transition",
+              "rounded-xl px-3 py-1.5 text-xs font-bold uppercase tracking-wide",
               s.id === step
                 ? "bg-(--brand-primary) text-(--brand-primary-text)"
                 : s.id < step
@@ -572,415 +976,23 @@ export function AdminCreateOrderPanel() {
           </button>
         ))}
       </nav>
-
       {submitError ? (
         <div className="auth-alert-error" role="alert">
           {submitError}
         </div>
       ) : null}
-
-      <section className="rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-5 shadow-(--brand-card-shadow) sm:p-6">
+      <section className="rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-5 sm:p-6">
         {step === 1 ? (
-          <div className="space-y-4">
-            <div>
-              <h2 className="text-lg font-extrabold text-(--brand-text)">
-                Select customer
-              </h2>
-              <p className="mt-1 text-sm text-(--brand-text-muted)">
-                Approved customers, or pending walk-ins created by staff. The
-                order will belong to this account.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant={customerMode === "search" ? "default" : "outline"}
-                onClick={() => setCustomerMode("search")}
-                className="h-9 rounded-xl font-bold"
-              >
-                Search
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={customerMode === "walkin" ? "default" : "outline"}
-                onClick={() => setCustomerMode("walkin")}
-                className="h-9 rounded-xl font-bold"
-              >
-                Walk-in
-              </Button>
-            </div>
-
-            {customerMode === "walkin" ? (
-              <div className="space-y-3 rounded-xl border border-(--brand-card-border) p-4">
-                <p className="text-sm text-(--brand-text-muted)">
-                  Staff-created only. Verified mobiles skip OTP; new mobiles need
-                  OTP then create.
-                </p>
-                <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
-                  <Input
-                    value={walkInMobile}
-                    onChange={(e) => {
-                      setWalkInMobile(e.target.value);
-                      if (walkInPhase !== "idle") setWalkInPhase("idle");
-                    }}
-                    placeholder="10-digit mobile"
-                    className="h-11 rounded-xl"
-                    inputMode="tel"
-                    disabled={walkInBusy || walkInPhase === "need_create"}
-                  />
-                  <Button
-                    type="button"
-                    disabled={
-                      walkInBusy ||
-                      !walkInMobile.trim() ||
-                      walkInPhase === "need_create"
-                    }
-                    onClick={() => void handleWalkInLookup()}
-                    className="h-11 rounded-xl font-bold"
-                  >
-                    {walkInBusy && walkInPhase === "idle" ? "…" : "Continue"}
-                  </Button>
-                </div>
-                {walkInPhase === "need_otp" || walkInPhase === "need_create" ? (
-                  <div className="grid gap-3 sm:grid-cols-[auto_1fr_auto]">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={walkInBusy || walkInPhase === "need_create"}
-                      onClick={() => void handleWalkInSendOtp()}
-                      className="h-11 rounded-xl font-bold"
-                    >
-                      Send OTP
-                    </Button>
-                    <Input
-                      value={walkInCode}
-                      onChange={(e) => setWalkInCode(e.target.value)}
-                      placeholder="OTP code"
-                      className="h-11 rounded-xl"
-                      inputMode="numeric"
-                      disabled={walkInBusy || walkInPhase === "need_create"}
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={
-                        walkInBusy ||
-                        !walkInCode.trim() ||
-                        walkInPhase === "need_create"
-                      }
-                      onClick={() => void handleWalkInVerifyOtp()}
-                      className="h-11 rounded-xl font-bold"
-                    >
-                      Verify
-                    </Button>
-                  </div>
-                ) : null}
-                {walkInPhase === "need_create" ? (
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <Input
-                      value={walkInName}
-                      onChange={(e) => setWalkInName(e.target.value)}
-                      placeholder="Contact name (optional)"
-                      className="h-11 rounded-xl"
-                    />
-                    <Input
-                      value={walkInShop}
-                      onChange={(e) => setWalkInShop(e.target.value)}
-                      placeholder="Shop name (optional)"
-                      className="h-11 rounded-xl"
-                    />
-                    <Button
-                      type="button"
-                      disabled={walkInBusy}
-                      onClick={() => void handleWalkInCreate()}
-                      className="h-11 rounded-xl bg-(--brand-primary) font-bold text-black sm:col-span-2"
-                    >
-                      {walkInBusy ? "Creating…" : "Create walk-in & select"}
-                    </Button>
-                  </div>
-                ) : null}
-                {walkInError ? (
-                  <p className="text-sm text-(--brand-danger)" role="alert">
-                    {walkInError}
-                  </p>
-                ) : null}
-                <div className="border-t border-(--brand-card-border) pt-3">
-                  <p className="mb-2 text-xs font-semibold text-(--brand-text-muted)">
-                    Recent staff-created
-                  </p>
-                  {walkInHistoryLoading ? (
-                    <p className="text-xs text-(--brand-text-muted)">Loading…</p>
-                  ) : walkInHistory.length === 0 ? (
-                    <p className="text-xs text-(--brand-text-muted)">
-                      No prior walk-in customers yet.
-                    </p>
-                  ) : (
-                    <ul className="max-h-40 space-y-1 overflow-y-auto">
-                      {walkInHistory.map((c) => (
-                        <li key={c.id}>
-                          <button
-                            type="button"
-                            className="w-full rounded-lg px-2 py-1.5 text-left text-xs font-medium text-(--brand-text) hover:bg-(--brand-primary)/10"
-                            disabled={walkInBusy}
-                            onClick={() => selectWalkInCustomer(c)}
-                          >
-                            {formatCustomerPickerLabel(c)}
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <>
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-(--brand-text-muted)" />
-                  <Input
-                    value={customerQuery}
-                    onChange={(e) => setCustomerQuery(e.target.value)}
-                    placeholder="Search name, business, email, mobile…"
-                    className="h-11 rounded-xl pl-10"
-                  />
-                </div>
-                {customersLoading &&
-                customerPage === 1 &&
-                customers.length === 0 ? (
-                  <p className="flex items-center gap-2 text-sm text-(--brand-text-muted)">
-                    <Loader2 className="size-4 animate-spin" /> Loading
-                    customers…
-                  </p>
-                ) : customersError ? (
-                  <QueryErrorState
-                    message={customersError}
-                    onRetry={() => {
-                      setCustomerPage(1);
-                      void refetchCustomers();
-                    }}
-                  />
-                ) : customers.length === 0 ? (
-                  <QueryEmptyState message="No matching eligible customers." />
-                ) : (
-                  <div className="space-y-2">
-                    <ul className="max-h-80 space-y-2 overflow-y-auto">
-                      {customers.map((c) => {
-                        const selected = selectedCustomer?.id === c.id;
-                        const pendingWalkIn =
-                          c.approvalStatus === "PENDING_REVIEW" &&
-                          Boolean(c.createdByStaffId);
-                        return (
-                          <li key={c.id}>
-                            <button
-                              type="button"
-                              onClick={() => setSelectedCustomer(c)}
-                              className={cn(
-                                "w-full rounded-xl border px-4 py-3 text-left transition",
-                                selected
-                                  ? "border-(--brand-primary) bg-(--brand-primary)/10"
-                                  : "border-(--brand-card-border) hover:bg-(--brand-primary)/5"
-                              )}
-                            >
-                              <div className="flex flex-wrap items-center gap-2 font-semibold text-(--brand-text)">
-                                {formatCustomerPickerLabel(c)}
-                                {pendingWalkIn ? (
-                                  <span className="rounded-md border border-amber-400/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-100">
-                                    Pending walk-in
-                                  </span>
-                                ) : null}
-                              </div>
-                              <div className="mt-0.5 text-xs text-(--brand-text-muted)">
-                                {[c.name, c.email, c.mobileNumber]
-                                  .filter(Boolean)
-                                  .join(" · ")}
-                              </div>
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                    <QueryLoadMoreButton
-                      hasMore={customersHasMore}
-                      loading={customersLoading || customersRefreshing}
-                      onLoadMore={() => setCustomerPage((p) => p + 1)}
-                    />
-                  </div>
-                )}
-              </>
-            )}
-          </div>
+          <AdminCreateOrderCustomerPicker
+            selectedCustomer={customer}
+            onSelectCustomer={setCustomer}
+          />
         ) : null}
-
         {step === 2 ? (
           <div className="space-y-4">
-            <div>
-              <h2 className="text-lg font-extrabold text-(--brand-text)">
-                Choose order type
-              </h2>
-              <p className="mt-1 text-sm text-(--brand-text-muted)">
-                Color and Wholesale admin create are deferred (Phase C).
-              </p>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {(
-                [
-                  {
-                    id: "CATALOG" as const,
-                    title: "Catalog / Retail",
-                    desc: "Ready stock lens with pricing & reservation rules",
-                  },
-                  {
-                    id: "RX" as const,
-                    title: "RX prescription",
-                    desc: "Custom RX — stays on admin hold until warehouse release",
-                  },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setChannel(opt.id)}
-                  className={cn(
-                    "rounded-xl border px-4 py-4 text-left transition",
-                    channel === opt.id
-                      ? "border-(--brand-primary) bg-(--brand-primary)/10"
-                      : "border-(--brand-card-border) hover:bg-(--brand-primary)/5"
-                  )}
-                >
-                  <div className="font-extrabold text-(--brand-text)">
-                    {opt.title}
-                  </div>
-                  <p className="mt-1 text-sm text-(--brand-text-muted)">
-                    {opt.desc}
-                  </p>
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : null}
-
-        {step === 3 && channel === "CATALOG" ? (
-          <div className="space-y-4">
-            <div>
-              <h2 className="text-lg font-extrabold text-(--brand-text)">
-                Build catalog stock order
-              </h2>
-              <p className="mt-1 text-sm text-(--brand-text-muted)">
-                Search catalog stock leaves (variant + SPH/CYL). LIVE requires available stock; NON_LIVE can raise procurement.
-              </p>
-            </div>
-            <Input
-              value={lensSearch}
-              onChange={(e) => setLensSearch(e.target.value)}
-              placeholder="Search SKU or name…"
-              className="h-11 rounded-xl"
-            />
-            {lensSearchUi.loading ? (
-              <p className="flex items-center gap-2 text-sm text-(--brand-text-muted)">
-                <Loader2 className="size-4 animate-spin" /> Searching…
-              </p>
-            ) : null}
-            <ul className="max-h-56 space-y-2 overflow-y-auto">
-              {lensSearchUi.hits.map((power) => (
-                <li key={power.id}>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setCatalog((prev) => ({ ...prev, power }))
-                    }
-                    className={cn(
-                      "w-full rounded-xl border px-3 py-2 text-left text-sm",
-                      catalog.power?.id === power.id
-                        ? "border-(--brand-primary) bg-(--brand-primary)/10"
-                        : "border-(--brand-card-border)"
-                    )}
-                  >
-                    <div className="font-semibold text-(--brand-text)">
-                      {powerLabel(power)}
-                    </div>
-                    <div className="text-xs text-(--brand-text-muted)">
-                      {formatMoney(power.price)} per pair · {power.available} available
-                    </div>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {catalog.power ? (
-              <div className="rounded-xl border border-(--brand-card-border) p-3 text-sm">
-                Selected:{" "}
-                <span className="font-semibold">{powerLabel(catalog.power)}</span>
-                {catalog.stockMode === "LIVE" && catalog.power.available < catalog.quantity ? (
-                  <p className="mt-2 text-amber-700 dark:text-amber-300">
-                    Requested qty exceeds available ({catalog.power.available}). Switch to NON_LIVE or lower qty.
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
-            <label className="block text-sm font-semibold text-(--brand-label)">
-              Stock mode
-              <select
-                className="mt-1 block h-11 w-full rounded-xl border border-(--brand-input-border) bg-(--brand-card) px-3"
-                value={catalog.stockMode}
-                onChange={(e) =>
-                  setCatalog((p) => ({
-                    ...p,
-                    stockMode: e.target.value as "LIVE" | "NON_LIVE",
-                  }))
-                }
-              >
-                <option value="LIVE">LIVE — available only</option>
-                <option value="NON_LIVE">NON_LIVE — procure shortage</option>
-              </select>
-            </label>
-            <label className="block text-sm font-semibold text-(--brand-label)">
-              Quantity
-              <Input
-                type="number"
-                min={1}
-                step={1}
-                value={catalog.quantity}
-                onChange={(e) =>
-                  setCatalog((p) => ({
-                    ...p,
-                    quantity: Number(e.target.value) || 0,
-                  }))
-                }
-                className="mt-1 h-11 rounded-xl"
-              />
-            </label>
-            <label className="block text-sm font-semibold text-(--brand-label)">
-              Notes (optional)
-              <Input
-                value={catalog.notes}
-                onChange={(e) =>
-                  setCatalog((p) => ({ ...p, notes: e.target.value }))
-                }
-                className="mt-1 h-11 rounded-xl"
-              />
-            </label>
-            <DeliverySelect
-              value={catalog.deliveryServiceId}
-              services={deliveryServices}
-              onChange={(id) =>
-                setCatalog((p) => ({ ...p, deliveryServiceId: id }))
-              }
-            />
-          </div>
-        ) : null}
-
-        {step === 3 && channel === "RX" ? (
-          <div className="space-y-4">
-            <div>
-              <h2 className="text-lg font-extrabold text-(--brand-text)">
-                Build RX order
-              </h2>
-              <p className="mt-1 text-sm text-(--brand-text-muted)">
-                Same RX fields as customer/employee checkout. Held for admin
-                review (RW-05) until warehouse release.
-              </p>
-            </div>
+            <h2 className="text-lg font-extrabold text-(--brand-text)">
+              RX prescription
+            </h2>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="text-sm font-semibold text-(--brand-label)">
                 Lens type
@@ -1076,33 +1088,12 @@ export function AdminCreateOrderPanel() {
               <Input
                 type="number"
                 min={1}
-                step={1}
                 value={rx.quantity}
                 onChange={(e) =>
                   setRx((p) => ({
                     ...p,
                     quantity: Math.max(1, Math.round(Number(e.target.value) || 1)),
                   }))
-                }
-                className="mt-1 h-11 rounded-xl"
-              />
-            </label>
-            <label className="block text-sm font-semibold text-(--brand-label)">
-              Product name (optional)
-              <Input
-                value={rx.productName}
-                onChange={(e) =>
-                  setRx((p) => ({ ...p, productName: e.target.value }))
-                }
-                className="mt-1 h-11 rounded-xl"
-              />
-            </label>
-            <label className="block text-sm font-semibold text-(--brand-label)">
-              Remarks (optional)
-              <Input
-                value={rx.remarks}
-                onChange={(e) =>
-                  setRx((p) => ({ ...p, remarks: e.target.value }))
                 }
                 className="mt-1 h-11 rounded-xl"
               />
@@ -1114,136 +1105,49 @@ export function AdminCreateOrderPanel() {
             />
           </div>
         ) : null}
-
+        {step === 3 ? (
+          <dl className="space-y-2 text-sm">
+            <ReviewRow
+              label="Customer"
+              value={customer ? customer.email : "—"}
+            />
+            <ReviewRow label="Lens type" value={rx.lensType} />
+            <ReviewRow label="Order for" value={rx.orderFor} />
+            <ReviewRow label="Quantity" value={String(rx.quantity)} />
+          </dl>
+        ) : null}
         {step === 4 ? (
           <div className="space-y-4">
-            <div>
-              <h2 className="text-lg font-extrabold text-(--brand-text)">
-                Review
-              </h2>
-              <p className="mt-1 text-sm font-semibold text-(--brand-primary)">
-                This order will be placed on behalf of the selected customer.
-              </p>
-            </div>
-            <dl className="space-y-2 text-sm">
-              <ReviewRow
-                label="Customer"
-                value={
-                  selectedCustomer
-                    ? `${formatCustomerPickerLabel(selectedCustomer)} (${selectedCustomer.email})`
-                    : "—"
-                }
-              />
-              <ReviewRow
-                label="Order type"
-                value={channel === "RX" ? "RX prescription" : "Catalog / Retail"}
-              />
-              {channel === "CATALOG" && catalog.power ? (
-                <>
-                  <ReviewRow label="Product" value={powerLabel(catalog.power)} />
-                  <ReviewRow label="Stock mode" value={catalog.stockMode} />
-                  <ReviewRow label="Quantity" value={String(catalog.quantity)} />
-                  <ReviewRow
-                    label="Price per pair"
-                    value={formatMoney(catalog.power.price)}
-                  />
-                  <ReviewRow
-                    label="Line total (est.)"
-                    value={formatMoney(catalogTotal)}
-                  />
-                  <ReviewRow
-                    label="Stock available"
-                    value={String(catalog.power.available)}
-                  />
-                  <ReviewRow
-                    label="Notes"
-                    value={catalog.notes.trim() || "—"}
-                  />
-                </>
-              ) : null}
-              {channel === "RX" ? (
-                <>
-                  <ReviewRow label="Lens type" value={rx.lensType} />
-                  <ReviewRow label="Order for" value={rx.orderFor} />
-                  <ReviewRow label="Quantity" value={String(rx.quantity)} />
-                  <ReviewRow
-                    label="Pricing"
-                    value="Confirmed by ops after review (RX)"
-                  />
-                  <ReviewRow
-                    label="Warehouse"
-                    value="Admin hold until explicit release (RW-05)"
-                  />
-                </>
-              ) : null}
-            </dl>
-          </div>
-        ) : null}
-
-        {step === 5 ? (
-          <div className="space-y-4">
-            <div>
-              <h2 className="text-lg font-extrabold text-(--brand-text)">
-                Confirm placement
-              </h2>
-              <p className="mt-1 text-sm text-(--brand-text-muted)">
-                Submit only when ready. Duplicate clicks are blocked. On success
-                you will open the new order detail page.
-              </p>
-            </div>
-            <div className="rounded-xl border border-(--brand-primary)/40 bg-(--brand-primary)/10 px-4 py-3 text-sm text-(--brand-text)">
-              Placing{" "}
-              <strong>{channel === "RX" ? "RX" : "catalog"}</strong> order for{" "}
-              <strong>
-                {selectedCustomer
-                  ? formatCustomerPickerLabel(selectedCustomer)
-                  : "customer"}
-              </strong>
-              . Attribution: admin panel · your signed-in admin account.
-            </div>
+            <p className="text-sm text-(--brand-text-muted)">
+              Submit RX order on behalf of customer. Admin hold until warehouse
+              release.
+            </p>
             <Button
               type="button"
               disabled={submitting}
-              onClick={() => void confirmPlace()}
-              className="h-11 w-full rounded-xl bg-(--brand-primary) font-extrabold text-(--brand-primary-text) hover:opacity-95 sm:w-auto sm:px-8"
+              onClick={onConfirm}
+              className="h-11 rounded-xl bg-(--brand-primary) font-extrabold"
             >
-              {submitting ? (
-                <>
-                  <Loader2 className="size-4 animate-spin" /> Placing…
-                </>
-              ) : (
-                <>
-                  <Check className="size-4" /> Confirm & place order
-                </>
-              )}
+              {submitting ? "Placing…" : "Confirm RX order"}
             </Button>
           </div>
         ) : null}
-
-        <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-(--brand-card-border) pt-4">
-          <div className="flex gap-2">
-            {step > 1 ? (
-              <Button
-                type="button"
-                variant="outline"
-                className="h-10 rounded-xl"
-                onClick={goBack}
-                disabled={submitting}
-              >
-                <ArrowLeft className="size-4" /> Back
-              </Button>
-            ) : (
-              <Button asChild variant="outline" className="h-10 rounded-xl">
-                <Link href="/orders">
-                  <ArrowLeft className="size-4" /> Orders
-                </Link>
-              </Button>
-            )}
-          </div>
-          {step < 5 ? (
+        <div className="mt-6 flex justify-between border-t border-(--brand-card-border) pt-4">
+          {step > 1 ? (
             <Button
               type="button"
-              className="h-10 rounded-xl bg-(--brand-primary) font-extrabold text-(--brand-primary-text)"
+              variant="outline"
+              onClick={() => setStep((step - 1) as 1 | 2 | 3 | 4)}
+            >
+              Back
+            </Button>
+          ) : (
+            <span />
+          )}
+          {step < 4 ? (
+            <Button
+              type="button"
+              className="bg-(--brand-primary) font-extrabold"
               onClick={goNext}
             >
               Continue <ArrowRight className="size-4" />

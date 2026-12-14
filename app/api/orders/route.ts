@@ -44,6 +44,11 @@ import {
 } from "@prisma/client";
 import { placeCatalogOrder } from "@/app/lib/catalog/place-catalog-order";
 import { CatalogOrderStockError } from "@/app/lib/catalog/catalog-order-stock";
+import { resolveCatalogLiveMode } from "@/app/lib/catalog/catalog-order-live-policy";
+import {
+  assertCatalogSelfServeAllowed,
+  assertLegacySelfServeAllowed,
+} from "@/app/lib/catalog/catalog-order-feature-flags";
 import { buildAuditRequestContext } from "@/app/lib/audit";
 import {
   buildOnBehalfActivityMessage,
@@ -235,12 +240,27 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: gate.message }, { status: 403 });
         }
       }
-      const stockMode = body.stockMode === "NON_LIVE" ? "NON_LIVE" : "LIVE";
+      try {
+        assertCatalogSelfServeAllowed(session.role);
+      } catch (flagErr) {
+        const code = (flagErr as { code?: string }).code;
+        if (code === "CATALOG_SELF_SERVE_DISABLED") {
+          return NextResponse.json(
+            { error: (flagErr as Error).message, code },
+            { status: 503 }
+          );
+        }
+        throw flagErr;
+      }
+      const { live } = resolveCatalogLiveMode(
+        typeof body.stockMode === "string" ? body.stockMode : undefined,
+        session.role
+      );
       try {
         const created = await placeCatalogOrder({
           powerId: catalogPowerId,
           quantity: Math.round(Number(quantity)),
-          live: stockMode === "LIVE",
+          live,
           customerId: targetCustomerId,
           actorId: session.userId,
           actorRole: session.role,
@@ -283,6 +303,21 @@ export async function POST(req: NextRequest) {
         { error: "lensId is required. Please update the app and add the item to cart again." },
         { status: 400 }
       );
+    }
+
+    // PHASE-C cutover: customers place SV/KT/V2 through the catalog branch
+    // above; this legacy branch stays for history + staff on-behalf.
+    try {
+      assertLegacySelfServeAllowed(session.role, "order");
+    } catch (legacyErr) {
+      const code = (legacyErr as { code?: string }).code;
+      if (code === "LEGACY_SELF_SERVE_DISABLED") {
+        return NextResponse.json(
+          { error: (legacyErr as Error).message, code },
+          { status: 403 }
+        );
+      }
+      throw legacyErr;
     }
 
     const lens = await resolveLensForOrder(lensType as LensType, Number(quantity), lensId);

@@ -1,6 +1,10 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import {
+  formatOrderCatalogLabel,
+  orderDetailCatalogPowerSelect,
+} from "./order-catalog-display";
+import {
   serializeOrderPrescription,
   serializeWholesaleLineItem,
 } from "./serialize-order";
@@ -51,10 +55,7 @@ export const orderDetailInclude = {
   magnusLens: true,
   bifocalLens: true,
   lensProductPower: {
-    select: {
-      id: true, sph: true, cyl: true,
-      lensProductVariant: { select: { skuCode: true, name: true } },
-    },
+    select: orderDetailCatalogPowerSelect,
   },
   wholesaleLineItems: {
     orderBy: { createdAt: "asc" as const },
@@ -106,6 +107,7 @@ export async function serializeOrderDetail(
   const payload = {
     ...order,
     ...serializeOrderPrescription(order),
+    catalogLabel: formatOrderCatalogLabel(order),
     wholesaleLineItems: order.wholesaleLineItems.map(serializeWholesaleLineItem),
     unitPrice: Number(order.unitPrice),
     totalAmount: Number(order.totalAmount),

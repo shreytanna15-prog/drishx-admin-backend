@@ -563,7 +563,7 @@ export async function consumeCartReservation(userId: string, cartLineKey: string
 
 export function mapReservationToCartItem(row: CartReservation, lensOnHand = 0) {
   return {
-    id: row.lensId,
+    id: row.lensProductPowerId ?? row.lensId,
     cartLineId: row.cartLineKey,
     cartLineKey: row.cartLineKey,
     lineType: row.lineType,

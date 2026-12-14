@@ -1,0 +1,3 @@
+ALTER TABLE "WholesaleOrderLineItem"
+  ADD COLUMN "pickedQuantity" DOUBLE PRECISION NOT NULL DEFAULT 0,
+  ADD COLUMN "eye" TEXT;

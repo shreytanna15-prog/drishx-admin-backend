@@ -232,6 +232,10 @@ export async function POST(
           } else {
             await incrementLensStock(tx, item.lensType, item.lensId!, qty);
           }
+        } else if (stockDisposition === "RETURN_TO_SALEABLE" && !item.lensProductPowerId && !item.lensId) {
+          throw new ReturnEligibilityError(
+            "This return item has no stock identity, so it cannot be returned to saleable stock. Choose a different stock disposition."
+          );
         }
       }
 
