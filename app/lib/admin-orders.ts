@@ -19,8 +19,10 @@ export type OrderAssignee = {
 export type AdminWholesaleLineItem = {
   id: string;
   powerKey: string;
+  lensProductPowerId?: string | null;
   quantity: number;
   reservedQuantity?: number;
+  pickedQuantity?: number;
   unitPrice?: number | string;
   totalAmount?: number | string;
   sph: number | string;
@@ -118,6 +120,20 @@ export type AdminOrder = {
   singleVisionLens?: AdminOrderLens | null;
   kryptokLens?: AdminOrderLens | null;
   progressiveLens?: AdminOrderLens | null;
+  /** Dual-read label from list/detail serializers (catalog name when power present). */
+  catalogLabel?: string | null;
+  lensProductPower?: {
+    id?: string;
+    sph?: number | null;
+    cyl?: number | null;
+    lensProductVariant?: {
+      name?: string | null;
+      skuCode?: string | null;
+      product?: {
+        base?: { name?: string | null } | null;
+      } | null;
+    } | null;
+  } | null;
   returnRequests?: Array<{
     id: string;
     requestNumber: string;
@@ -455,6 +471,14 @@ export function getOrderCatalogLens(order: AdminOrder): AdminOrderLens | null {
 }
 
 export function formatCatalogSummary(order: AdminOrder) {
+  if (order.catalogLabel?.trim()) return order.catalogLabel.trim();
+  if (order.lensProductPowerId || order.lensProductPower) {
+    const variant = order.lensProductPower?.lensProductVariant;
+    const productName = variant?.product?.base?.name?.trim() || null;
+    const variantName = variant?.name?.trim() || null;
+    const title = [productName, variantName].filter(Boolean).join(" · ");
+    if (title) return title;
+  }
   const lens = getOrderCatalogLens(order);
   if (!lens) return formatLensType(order.lensType);
   const parts = [lens.brand, lens.coating, lens.item]
@@ -914,6 +938,17 @@ export async function putAdminOrder(
   });
 }
 
+export async function putAdminWholesaleLinePick(
+  orderId: string,
+  lineId: string,
+  pickedQuantity: number
+): Promise<AdminOrder> {
+  return adminFetch<AdminOrder>(
+    `/api/orders/${encodeURIComponent(orderId)}/wholesale-lines/${encodeURIComponent(lineId)}/pick`,
+    { method: "PUT", body: JSON.stringify({ pickedQuantity }) }
+  );
+}
+
 export async function patchAdminOrder(
   orderId: string,
   body: Record<string, unknown>
@@ -1050,6 +1085,7 @@ export async function createAdminCatalogStockOrder(body: {
   stockMode: "LIVE" | "NON_LIVE";
   deliveryServiceId?: string;
   notes?: string;
+  checkoutBatchId?: string;
 }): Promise<{ order: { id: string }; needsProcurement?: boolean }> {
   return adminFetch("/api/orders/catalog", {
     method: "POST",

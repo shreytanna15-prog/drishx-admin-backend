@@ -874,12 +874,14 @@ model WholesaleOrderLineItem {
   lensProductPower   LensProductPower? @relation(fields: [lensProductPowerId], references: [id], onDelete: Restrict)
   quantity         Float
   reservedQuantity Float    @default(0)
+  pickedQuantity   Float    @default(0)
   unitPrice        Decimal
   totalAmount      Decimal
   sph              Decimal
   cyl              Decimal?
   axis             Int?
   add              Decimal?
+  eye              String?
   needsProcurement Boolean  @default(false)
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt

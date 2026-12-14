@@ -10,6 +10,11 @@ import { validateOrderNotes } from "@/app/lib/order-notes";
 import { buildAuditRequestContext } from "@/app/lib/audit";
 import { placeCatalogOrder } from "@/app/lib/catalog/place-catalog-order";
 import { CatalogOrderStockError } from "@/app/lib/catalog/catalog-order-stock";
+import {
+  CatalogLivePolicyError,
+  resolveCatalogLiveMode,
+} from "@/app/lib/catalog/catalog-order-live-policy";
+import { assertCatalogSelfServeAllowed } from "@/app/lib/catalog/catalog-order-feature-flags";
 
 export async function POST(req: NextRequest) {
   const auth = getSessionOrUnauthorized(req);
@@ -22,6 +27,21 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Forbidden." }, { status: 403 });
   }
   try {
+    try {
+      assertCatalogSelfServeAllowed(session.role);
+    } catch (flagErr) {
+      const code = (flagErr as { code?: string }).code;
+      if (code === "CATALOG_SELF_SERVE_DISABLED") {
+        return NextResponse.json(
+          {
+            error: (flagErr as Error).message,
+            code,
+          },
+          { status: 503 }
+        );
+      }
+      throw flagErr;
+    }
     const body = await req.json() as Record<string, unknown>;
     const powerId = typeof body.lensProductPowerId === "string" ? body.lensProductPowerId.trim() : "";
     const quantity = Number(body.quantity);
@@ -30,6 +50,22 @@ export async function POST(req: NextRequest) {
     }
     if (body.stockMode !== "LIVE" && body.stockMode !== "NON_LIVE") {
       return NextResponse.json({ error: "Choose LIVE or NON_LIVE stock mode." }, { status: 400 });
+    }
+    let live: boolean;
+    try {
+      live = resolveCatalogLiveMode(
+        String(body.stockMode),
+        session.role,
+        { rejectNonLive: true }
+      ).live;
+    } catch (err) {
+      if (err instanceof CatalogLivePolicyError) {
+        return NextResponse.json(
+          { error: err.message, code: err.code },
+          { status: err.status }
+        );
+      }
+      throw err;
     }
     const notes = validateOrderNotes(body.notes);
     if (!notes.ok) return NextResponse.json({ error: notes.error }, { status: 400 });
@@ -45,7 +81,7 @@ export async function POST(req: NextRequest) {
     if (!eligibility.ok) return NextResponse.json({ error: eligibility.message }, { status: 403 });
 
     const created = await placeCatalogOrder({
-      powerId, quantity, live: body.stockMode === "LIVE", customerId,
+      powerId, quantity, live, customerId,
       actorId: session.userId, actorRole: session.role,
       checkoutBatchId: typeof body.checkoutBatchId === "string" ? body.checkoutBatchId : null,
       redeemPoints: session.role === "CUSTOMER" ? Number(body.redeemPoints) || null : null,

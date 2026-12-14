@@ -167,8 +167,63 @@ export async function loadPriorApprovedCreditsByOrderId(
   return map;
 }
 
-/** Lock order rows so concurrent return submits/approvals serialize on qty. */
-export async function lockOrdersForReturnEligibility(
+/**
+ * Reserved return quantity per (order, catalog power) so multi-line wholesale
+ * orders cannot over-return a single power cell while staying under the
+ * order-level cap.
+ */
+export async function loadReservedReturnQuantitiesByPower(
+  db: Db,
+  orderIds: string[],
+  excludeReturnRequestId?: string
+): Promise<Map<string, number>> {
+  const map = new Map<string, number>();
+  if (orderIds.length === 0) return map;
+
+  const rows = await db.returnRequestItem.findMany({
+    where: {
+      originalOrderId: { in: orderIds },
+      ...(excludeReturnRequestId
+        ? { returnRequestId: { not: excludeReturnRequestId } }
+        : {}),
+      lensProductPowerId: { not: null },
+      returnRequest: {
+        OR: [
+          { status: { in: RETURN_ALWAYS_RESERVE_STATUSES as never[] } },
+          {
+            status: ReturnRequestStatus.CLOSED,
+            decisionType: { in: ["CREDIT", "REPLACEMENT"] },
+          },
+        ],
+      },
+    },
+    select: {
+      originalOrderId: true,
+      lensProductPowerId: true,
+      quantity: true,
+      returnRequest: { select: { status: true, decisionType: true } },
+    },
+  });
+
+  for (const row of rows) {
+    if (
+      !statusReservesReturnQuantity(
+        row.returnRequest.status,
+        row.returnRequest.decisionType
+      )
+    ) {
+      continue;
+    }
+    if (!row.lensProductPowerId) continue;
+    const qty = Number(row.quantity);
+    if (!Number.isFinite(qty) || qty <= 0) continue;
+    const key = `${row.originalOrderId}:${row.lensProductPowerId}`;
+    map.set(key, (map.get(key) ?? 0) + qty);
+  }
+  return map;
+}
+
+/** Lock order rows so concurrent return submits/approvals serialize on qty. */export async function lockOrdersForReturnEligibility(
   tx: Prisma.TransactionClient,
   orderIds: string[]
 ): Promise<void> {

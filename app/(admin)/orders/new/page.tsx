@@ -7,7 +7,7 @@ export default function AdminCreateOrderPage() {
   return (
     <AdminPage
       title="Create Order"
-      subtitle="Place a catalog or RX order on behalf of an approved or walk-in customer"
+      subtitle="Catalog shop with customer tabs (session cart per browser tab) or RX prescription"
     >
       <AdminCreateOrderPanel />
     </AdminPage>

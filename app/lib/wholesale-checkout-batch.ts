@@ -32,6 +32,13 @@ import {
   resolveCheckoutRedemption,
 } from "./loyalty/redeem";
 import { resolveOrderAttribution } from "./order-attribution";
+import { catalogAvailable } from "./catalog/catalog-stock-position-core";
+import { getCatalogReservedForPowers } from "./catalog/catalog-stock-position";
+import {
+  batchLoadWholesaleCatalogLeaves,
+  batchResolveWholesaleCatalogPowerIds,
+} from "./wholesale-catalog-power";
+import type { WholesaleSpec } from "./wholesale-cart";
 
 export type WholesaleCheckoutBatchInput = {
   cartRows: CartReservation[];
@@ -64,6 +71,7 @@ type PreparedLine = {
   powerKey: string;
   lensType: LensType;
   resolvedLensId: string;
+  lensProductPowerId: string | null;
   unitPrice: number;
   quantity: number;
   reservedQuantity: number;
@@ -100,9 +108,111 @@ function lensFk(
   };
 }
 
+async function applyWholesaleCatalogPowerIds(
+  lensType: LensType,
+  lensId: string,
+  lines: PreparedLine[],
+  powerIdOverrides?: Record<string, string> | null
+): Promise<void> {
+  const mergedOverrides: Record<string, string> = { ...(powerIdOverrides ?? {}) };
+  for (const line of lines) {
+    const existing = line.lensProductPowerId?.trim();
+    if (existing) {
+      mergedOverrides[line.powerKey] = existing;
+    }
+  }
+
+  const resolved = await batchResolveWholesaleCatalogPowerIds({
+    lensType,
+    lensId,
+    cells: lines.map((line) => ({
+      powerKey: line.powerKey,
+      sph: line.sph,
+      cyl: line.cyl,
+    })),
+    powerIdOverrides: mergedOverrides,
+  });
+
+  for (const line of lines) {
+    line.lensProductPowerId = resolved.get(line.powerKey) ?? null;
+  }
+}
+
+async function applyCatalogStockToLines(lines: PreparedLine[]): Promise<void> {
+  const powerIds = [
+    ...new Set(
+      lines
+        .map((line) => line.lensProductPowerId)
+        .filter((id): id is string => Boolean(id))
+    ),
+  ];
+  if (powerIds.length === 0) return;
+
+  const [openReserved, leaves] = await Promise.all([
+    getCatalogReservedForPowers(powerIds),
+    batchLoadWholesaleCatalogLeaves(powerIds),
+  ]);
+  const runningReserved = new Map<string, number>();
+
+  for (const line of lines) {
+    const powerId = line.lensProductPowerId;
+    if (!powerId) continue;
+    const leaf = leaves.get(powerId);
+    if (!leaf) {
+      line.lensProductPowerId = null;
+      continue;
+    }
+
+    const baseOpen = openReserved.get(powerId) ?? 0;
+    const extra = runningReserved.get(powerId) ?? 0;
+    const available = catalogAvailable({
+      onHand: leaf.quantity,
+      blockedQty: leaf.blockedQty,
+      reservedQty: baseOpen + extra,
+    });
+    const qty = Math.max(0, Math.round(line.quantity));
+    const reservedQuantity = Math.min(qty, available);
+    runningReserved.set(powerId, extra + reservedQuantity);
+
+    line.unitPrice =
+      Number.isFinite(leaf.pairUnitPrice) && leaf.pairUnitPrice >= 0
+        ? leaf.pairUnitPrice
+        : line.unitPrice;
+    line.reservedQuantity = reservedQuantity;
+    line.needsProcurement = reservedQuantity < qty;
+    line.totalAmount = orderTotalFromPairPrice(line.unitPrice, line.quantity);
+  }
+}
+
+async function applyLegacyLensStockToLines(
+  lensType: LensType,
+  resolvedLensId: string,
+  unitPrice: number,
+  onHand: number,
+  lines: PreparedLine[]
+): Promise<void> {
+  const legacyLines = lines.filter((line) => !line.lensProductPowerId);
+  if (legacyLines.length === 0) return;
+
+  const committed = await getCommittedQuantity(lensType, resolvedLensId);
+  let runningReserved = 0;
+
+  for (const line of legacyLines) {
+    const quantity = line.quantity;
+    const available = Math.max(0, onHand - committed - runningReserved);
+    const reservedQuantity = Math.min(quantity, available);
+    runningReserved += reservedQuantity;
+    line.unitPrice = unitPrice;
+    line.reservedQuantity = reservedQuantity;
+    line.needsProcurement = reservedQuantity < quantity;
+    line.totalAmount = orderTotalFromPairPrice(unitPrice, quantity);
+  }
+}
+
 async function prepareLegacyBatchLines(
   cartRow: CartReservation,
-  expanded: WholesaleExpandedLine[]
+  expanded: WholesaleExpandedLine[],
+  wholesaleSpec?: WholesaleSpec | null
 ): Promise<{ lines: PreparedLine[]; failures: string[] }> {
   const failures: string[] = [];
   const lens = await resolveLensForOrder(cartRow.lensType, 1, cartRow.lensId);
@@ -115,35 +225,41 @@ async function prepareLegacyBatchLines(
 
   const resolvedLensId = lens.id;
   const unitPrice = Number(lens.price);
-  const onHand = Math.max(0, lens.quantity);
-  const committed = await getCommittedQuantity(cartRow.lensType, resolvedLensId);
-  let runningReserved = 0;
 
-  const lines: PreparedLine[] = [];
-
-  for (const line of expanded) {
+  const lines: PreparedLine[] = expanded.map((line) => {
     const quantity = line.pieces;
-    const available = Math.max(0, onHand - committed - runningReserved);
-    const reservedQuantity = Math.min(quantity, available);
-    const needsProcurement = reservedQuantity < quantity;
-    runningReserved += reservedQuantity;
-
-    lines.push({
+    return {
       powerKey: line.key,
       lensType: cartRow.lensType,
       resolvedLensId,
+      lensProductPowerId: line.lensProductPowerId?.trim() || null,
       unitPrice,
       quantity,
-      reservedQuantity,
-      needsProcurement,
+      reservedQuantity: 0,
+      needsProcurement: quantity > 0,
       totalAmount: orderTotalFromPairPrice(unitPrice, quantity),
       sph: line.sph,
       cyl: line.cyl,
       axis: line.axis,
       add: line.add,
       label: `${cartRow.brand ?? "Product"} SPH ${line.sph} CYL ${line.cyl ?? "—"}`,
-    });
-  }
+    };
+  });
+
+  await applyWholesaleCatalogPowerIds(
+    cartRow.lensType,
+    cartRow.lensId,
+    lines,
+    wholesaleSpec?.powerIdOverrides
+  );
+  await applyLegacyLensStockToLines(
+    cartRow.lensType,
+    resolvedLensId,
+    unitPrice,
+    Math.max(0, lens.quantity),
+    lines
+  );
+  await applyCatalogStockToLines(lines);
 
   return { lines, failures };
 }
@@ -166,34 +282,36 @@ async function prepareGroupedCartRows(
 
   const resolvedLensId = lens.id;
   const unitPrice = Number(lens.price);
-  const onHand = Math.max(0, lens.quantity);
-  const committed = await getCommittedQuantity(firstRow.lensType, resolvedLensId);
-  let runningReserved = 0;
 
-  const lines: PreparedLine[] = [];
-  for (const row of cartRows) {
+  const lines: PreparedLine[] = cartRows.map((row) => {
     const quantity = row.quantity;
-    const available = Math.max(0, onHand - committed - runningReserved);
-    const reservedQuantity = Math.min(quantity, available);
-    const needsProcurement = reservedQuantity < quantity;
-    runningReserved += reservedQuantity;
-
-    lines.push({
+    return {
       powerKey: row.cartLineKey,
       lensType: row.lensType,
       resolvedLensId,
+      lensProductPowerId: row.lensProductPowerId?.trim() || null,
       unitPrice,
       quantity,
-      reservedQuantity,
-      needsProcurement,
+      reservedQuantity: 0,
+      needsProcurement: quantity > 0,
       totalAmount: orderTotalFromPairPrice(unitPrice, quantity),
       sph: row.sph !== null ? Number(row.sph) : 0,
       cyl: row.cyl !== null ? Number(row.cyl) : null,
       axis: row.axis !== null ? Number(row.axis) : null,
       add: row.add !== null ? Number(row.add) : null,
       label: `${row.brand ?? "Product"} SPH ${row.sph ?? "0"} CYL ${row.cyl ?? "—"}`,
-    });
-  }
+    };
+  });
+
+  await applyWholesaleCatalogPowerIds(firstRow.lensType, firstRow.lensId, lines);
+  await applyLegacyLensStockToLines(
+    firstRow.lensType,
+    resolvedLensId,
+    unitPrice,
+    Math.max(0, lens.quantity),
+    lines
+  );
+  await applyCatalogStockToLines(lines);
 
   return { lines, failures: [] };
 }
@@ -209,7 +327,12 @@ export async function placeWholesaleCheckoutBatches(
   const prepResults = await Promise.all(
     batches.map((batch) => {
       if (batch.expanded?.length) {
-        return prepareLegacyBatchLines(batch.cartRows[0]!, batch.expanded);
+        const primary = batch.cartRows[0]!;
+        const spec =
+          primary.wholesaleSpec && typeof primary.wholesaleSpec === "object"
+            ? (primary.wholesaleSpec as WholesaleSpec)
+            : null;
+        return prepareLegacyBatchLines(primary, batch.expanded, spec);
       }
       return prepareGroupedCartRows(batch.cartRows);
     })
@@ -370,6 +493,7 @@ export async function placeWholesaleCheckoutBatches(
           data: batch.lines.map((line) => ({
             orderId: newOrder.id,
             powerKey: line.powerKey,
+            lensProductPowerId: line.lensProductPowerId,
             quantity: line.quantity,
             reservedQuantity: line.reservedQuantity,
             unitPrice: line.unitPrice,

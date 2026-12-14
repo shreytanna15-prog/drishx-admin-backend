@@ -14,6 +14,7 @@ import {
   upsertCartReservation,
 } from "../../lib/cart-reservations";
 import { prisma } from "../../lib/prisma";
+import { assertLegacySelfServeAllowed } from "../../lib/catalog/catalog-order-feature-flags";
 
 const CART_SUPPORTED_LENS_TYPES: LensType[] = [
   LensType.SINGLE_VISION,
@@ -145,7 +146,12 @@ export async function POST(req: NextRequest) {
               skuCode: true,
               name: true,
               sellingPrice: true,
-              product: { select: { family: { select: { code: true, name: true } } } },
+              product: {
+                select: {
+                  base: { select: { name: true } },
+                  family: { select: { code: true, name: true } },
+                },
+              },
             },
           },
         },
@@ -163,20 +169,32 @@ export async function POST(req: NextRequest) {
               ? LensType.PROGRESSIVE
               : null;
       if (!mappedType) {
-        return NextResponse.json({ error: "Unsupported catalog family for cart." }, { status: 400 });
+        return NextResponse.json(
+          { error: "Unsupported catalog family for cart.", code: "FAMILY_UNSUPPORTED" },
+          { status: 400 }
+        );
       }
       lensType = mappedType;
-      lensId = leaf.legacyLensId ?? powerId;
+      // Catalog lines: identity is lensProductPowerId only — do not fake lensId = powerId.
+      lensId = "";
       sph = Number(leaf.sph);
       cyl = Number(leaf.cyl);
-      brand = leaf.lensProductVariant.skuCode;
+      brand =
+        leaf.lensProductVariant.product.base?.name?.trim() ||
+        leaf.lensProductVariant.name;
       item = leaf.lensProductVariant.name;
       lensTypeLabel = leaf.lensProductVariant.product.family.name;
       unitPrice = Number(leaf.lensProductVariant.sellingPrice);
       availableOnHand = Math.max(0, Number(leaf.quantity) - Number(leaf.blockedQty));
     }
 
-    if (!lensType || !lensId || !cartLineKey || !Number.isFinite(quantity) || quantity < 1) {
+    if (
+      !lensType ||
+      !cartLineKey ||
+      !Number.isFinite(quantity) ||
+      quantity < 1 ||
+      (!powerId && !lensId)
+    ) {
       return NextResponse.json(
         { error: "lensType, lensId, cartLineKey, and quantity are required (or lensProductPowerId + cartLineKey + quantity)." },
         { status: 400 }
@@ -187,6 +205,24 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Unsupported lens type for cart." }, { status: 400 });
     }
 
+    // PHASE-C cutover: legacy (non-power) retail lines for cutover families
+    // must be re-added from the Shop product page. Wholesale legacy lines
+    // keep their own route + documented fallback.
+    if (!powerId && lineType !== CartLineType.WHOLESALE) {
+      try {
+        assertLegacySelfServeAllowed(session.role, "cart");
+      } catch (legacyErr) {
+        const code = (legacyErr as { code?: string }).code;
+        if (code === "LEGACY_SELF_SERVE_DISABLED") {
+          return NextResponse.json(
+            { error: (legacyErr as Error).message, code },
+            { status: 403 }
+          );
+        }
+        throw legacyErr;
+      }
+    }
+
     if (!Number.isFinite(unitPrice) || unitPrice < 0) {
       return NextResponse.json({ error: "unitPrice is required." }, { status: 400 });
     }
@@ -194,7 +230,7 @@ export async function POST(req: NextRequest) {
     const row = await upsertCartReservation({
       userId: actingUserId,
       lensType,
-      lensId,
+      lensId: lensId || "",
       cartLineKey,
       quantity: Math.max(1, Math.round(quantity)),
       unitPrice,

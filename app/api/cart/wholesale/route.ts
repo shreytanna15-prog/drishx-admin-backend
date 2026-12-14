@@ -94,6 +94,17 @@ function parseWholesaleBody(body: Record<string, unknown>): {
   if (cyl) ranges.cyl = cyl;
   if (add) ranges.add = add;
 
+  const powerIdOverrides: Record<string, string> = {};
+  if (body.powerIdOverrides && typeof body.powerIdOverrides === "object") {
+    for (const [key, value] of Object.entries(
+      body.powerIdOverrides as Record<string, unknown>
+    )) {
+      if (typeof value === "string" && value.trim()) {
+        powerIdOverrides[key] = value.trim();
+      }
+    }
+  }
+
   const qtyOverrides: Record<string, number> = {};
   if (body.qtyOverrides && typeof body.qtyOverrides === "object") {
     for (const [key, value] of Object.entries(
@@ -113,6 +124,8 @@ function parseWholesaleBody(body: Record<string, unknown>): {
       gridMode,
       defaultPairsPerCell,
       qtyOverrides,
+      powerIdOverrides:
+        Object.keys(powerIdOverrides).length > 0 ? powerIdOverrides : undefined,
       productAxis:
         body.productAxis !== undefined && body.productAxis !== null
           ? Number(body.productAxis)

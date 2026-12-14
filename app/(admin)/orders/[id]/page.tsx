@@ -7,6 +7,7 @@ import { ArrowLeft } from "lucide-react";
 import { AdminPage } from "@/components/admin-shell";
 import { DetailSkeleton } from "@/components/admin-skeletons";
 import { AdminOrderControlPanel } from "@/components/admin-order-control-panel";
+import { AdminWholesaleLinePick } from "@/components/admin-wholesale-line-pick";
 import { AdminOrderRefundPanel } from "@/components/admin-order-refund-panel";
 import { AdminAlternatePowerPanel } from "@/components/admin-alternate-power-panel";
 import { Badge } from "@/components/ui/badge";
@@ -377,6 +378,7 @@ function OrderDetailPageContent() {
                     <TableHead className="text-(--brand-label)">Power</TableHead>
                     <TableHead className="text-(--brand-label)">Qty</TableHead>
                     <TableHead className="text-(--brand-label)">Reserved</TableHead>
+                    <TableHead className="text-(--brand-label)">Picked</TableHead>
                     <TableHead className="text-(--brand-label)">Unit</TableHead>
                     <TableHead className="text-(--brand-label)">Total</TableHead>
                   </TableRow>
@@ -400,6 +402,19 @@ function OrderDetailPageContent() {
                       </TableCell>
                       <TableCell className="text-(--brand-text)">
                         {line.reservedQuantity ?? "—"}
+                      </TableCell>
+                      <TableCell className="text-(--brand-text)">
+                        {line.lensProductPowerId ? (
+                          <AdminWholesaleLinePick
+                            key={`${line.id}:${line.pickedQuantity ?? 0}`}
+                            orderId={order.id}
+                            lineId={line.id}
+                            pickedQuantity={line.pickedQuantity ?? 0}
+                            reservedQuantity={line.reservedQuantity ?? 0}
+                            disabled={!['PENDING', 'PICKING', 'PARTIALLY_FULFILLED', 'AWAITING_PROCUREMENT'].includes(order.status)}
+                            onUpdated={setOrder}
+                          />
+                        ) : "—"}
                       </TableCell>
                       <TableCell className="text-(--brand-text)">
                         {line.unitPrice != null
