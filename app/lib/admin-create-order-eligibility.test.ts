@@ -114,24 +114,28 @@ describe("admin create-order customer eligibility (RW-10 / RW-04)", () => {
 
 describe("admin-create-order-panel state patterns", () => {
   it("avoids set-state-in-effect for page reset, customer accumulate, and lens clear", () => {
-    const src = readFileSync(
+    const panelSrc = readFileSync(
       join(process.cwd(), "components/admin-create-order-panel.tsx"),
       "utf8"
     );
-    assert.match(src, /usePaginatedListState/);
-    assert.match(src, /filterEligibleCreateOrderCustomers/);
-    assert.match(src, /isEligibleCreateOrderCustomer/);
-    assert.match(src, /resolveCatalogLensSearchUi/);
-    assert.match(src, /orderTotalFromPairPrice/);
+    const pickerSrc = readFileSync(
+      join(process.cwd(), "components/admin-create-order-customer-picker.tsx"),
+      "utf8"
+    );
+    assert.match(pickerSrc, /usePaginatedListState/);
+    assert.match(pickerSrc, /filterEligibleCreateOrderCustomers/);
+    assert.match(pickerSrc, /isEligibleCreateOrderCustomer/);
+    assert.match(panelSrc, /resolveCatalogLensSearchUi/);
+    assert.match(panelSrc, /orderTotalFromPairPrice/);
     assert.equal(
       /useEffect\(\(\) => \{\s*setCustomerPage\(1\);\s*\}, \[debouncedCustomerQ\]\)/.test(
-        src
+        pickerSrc
       ),
       false
     );
-    assert.equal(src.includes("setCustomers((prev)"), false);
+    assert.equal(pickerSrc.includes("setCustomers((prev)"), false);
     assert.equal(
-      /if \(q\.length < 2\) \{\s*setLensHits\(\[\]\)/.test(src),
+      /if \(q\.length < 2\) \{\s*setLensHits\(\[\]\)/.test(panelSrc),
       false
     );
   });

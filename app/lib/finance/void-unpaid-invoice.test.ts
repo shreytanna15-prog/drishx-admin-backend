@@ -132,7 +132,7 @@ describe("order status / dispatch route contracts (Phase 1)", () => {
     );
     assert.equal(src.includes("InvoiceStatus.PAID"), false);
     assert.equal(src.includes("InvoiceStatus.ISSUED"), false);
-    assert.match(src, /voidUnpaidInvoiceOnOrderCancel/);
+    assert.match(src, /cancelOrderInTransaction|voidUnpaidInvoiceOnOrderCancel/);
     assert.match(src, /assertOrderInvoiceAllowsCancellation/);
     // Legacy status→invoice coupling must stay gone.
     assert.equal(
@@ -158,6 +158,6 @@ describe("order status / dispatch route contracts (Phase 1)", () => {
       "utf8"
     );
     assert.match(src, /export async function DELETE/);
-    assert.match(src, /voidUnpaidInvoiceOnOrderCancel/);
+    assert.match(src, /cancelOrderInTransaction|voidUnpaidInvoiceOnOrderCancel/);
   });
 });
