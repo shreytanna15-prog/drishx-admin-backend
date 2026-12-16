@@ -1,6 +1,7 @@
 # PHASE-D — Admin create order (shop parity + tabs + freeze bubble)
 
-**Status:** Planned  
+**Status:** Done (code) — default shop browse→detail→cart; quick power = escape hatch; staging §E pending Gate 3  
+
 **Depends on:** PHASE-C (shop buy path exists to reuse); can start UI shell after B  
 **Repos:** `drishx-admin-backend` (admin UI + APIs)  
 **Read:** [00-CONTEXT.md](./00-CONTEXT.md) §6, [00-PRESERVE-BEHAVIOURS.md](./00-PRESERVE-BEHAVIOURS.md), [DEV-FEEDBACK-LOOP.md](./DEV-FEEDBACK-LOOP.md)

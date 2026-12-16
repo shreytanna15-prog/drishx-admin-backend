@@ -1,7 +1,10 @@
 /**
  * LIVE / NON_LIVE placement policy for catalog stockable orders.
- * CUSTOMER + EMPLOYEE: always LIVE (reject or coerce NON_LIVE).
+ * CUSTOMER + EMPLOYEE: NON_LIVE is rejected when rejectNonLive is true (place APIs).
  * ADMIN: may place NON_LIVE.
+ *
+ * Rollback note: `CATALOG_SELF_SERVE_ORDERS=0` blocks new self-serve catalog writes
+ * without deleting data (see catalog-order-feature-flags).
  */
 
 export type CatalogStockMode = "LIVE" | "NON_LIVE";

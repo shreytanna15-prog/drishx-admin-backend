@@ -44,7 +44,10 @@ import {
 } from "@prisma/client";
 import { placeCatalogOrder } from "@/app/lib/catalog/place-catalog-order";
 import { CatalogOrderStockError } from "@/app/lib/catalog/catalog-order-stock";
-import { resolveCatalogLiveMode } from "@/app/lib/catalog/catalog-order-live-policy";
+import {
+  CatalogLivePolicyError,
+  resolveCatalogLiveMode,
+} from "@/app/lib/catalog/catalog-order-live-policy";
 import {
   assertCatalogSelfServeAllowed,
   assertLegacySelfServeAllowed,
@@ -252,10 +255,22 @@ export async function POST(req: NextRequest) {
         }
         throw flagErr;
       }
-      const { live } = resolveCatalogLiveMode(
-        typeof body.stockMode === "string" ? body.stockMode : undefined,
-        session.role
-      );
+      let live: boolean;
+      try {
+        live = resolveCatalogLiveMode(
+          typeof body.stockMode === "string" ? body.stockMode : undefined,
+          session.role,
+          { rejectNonLive: true }
+        ).live;
+      } catch (err) {
+        if (err instanceof CatalogLivePolicyError) {
+          return NextResponse.json(
+            { error: err.message, code: err.code },
+            { status: err.status }
+          );
+        }
+        throw err;
+      }
       try {
         const created = await placeCatalogOrder({
           powerId: catalogPowerId,

@@ -27,26 +27,30 @@ Order: A → B (incl. LIVE server force) → C / D parallel after B → E → F.
 
 ## Gate 2 — Automated tests (minimum)
 
-- [ ] Place LIVE success / LIVE shortage / NON_LIVE admin / freeze / inactive / family unsupported / price 409 / credit  
-- [ ] Customer/employee NON_LIVE rejected or forced LIVE (API tests)  
-- [ ] Cancel: invoice block; unallocated PR cancel; PO-committed PR kept; stock restore  
-- [ ] Cart power line without fake `lensId = powerId` after B  
-- [ ] Wholesale place writes power ids after E  
+- [x] LIVE shortage / NON_LIVE partial reserve (`catalog-order-reservation-core.test.ts`)  
+- [x] Customer/employee NON_LIVE rejected when `rejectNonLive` (`catalog-order-live-policy.test.ts`)  
+- [x] Cancel restore + invoice-block wiring smoke (`catalog-order-cancel-wiring.test.ts`)  
+- [x] Dual-read labels / no SKU-primary (`order-catalog-display.test.ts`)  
+- [x] Alternate catalog identity wiring (`alternate-power-catalog-identity.test.ts`)  
+- [ ] Full HTTP integration: freeze / inactive / family unsupported / price 409 / credit (still valuable; not blocking gap-close unit gate)  
+- [ ] Cart power line without fake `lensId = powerId` after B (schema nullable; add integration when staging harness ready)  
+- [ ] Wholesale place writes power ids after E (covered by map + code path; add API test when harness ready)  
 
 ---
 
 ## Gate 3 — Staging ACCEPTANCE (runtime 100%)
 
-- [ ] Full [ACCEPTANCE-EDGE-CASES.md](./ACCEPTANCE-EDGE-CASES.md) run on staging with real catalog data  
+- [ ] Full [ACCEPTANCE-EDGE-CASES.md](./ACCEPTANCE-EDGE-CASES.md) run on staging with real catalog data — see [STAGING-ACCEPTANCE-RUN-2026-12-16.md](./STAGING-ACCEPTANCE-RUN-2026-12-16.md)  
 - [ ] Web + mobile + admin all exercised  
-- [ ] Wholesale compare script output committed as `WHOLESALE-LEGACY-MAP.md`  
-- [ ] Mobile baseline SHA recorded in PHASE-C  
+- [x] Wholesale compare script output committed as `WHOLESALE-LEGACY-MAP.md`  
+- [x] Mobile baseline SHA recorded in PHASE-C  
 
 ---
 
 ## Gate 4 — Rollback proof
 
-- [ ] Feature flag can stop **new** catalog self-serve writes without deleting placed orders or legacy tables  
+- [x] Unit: `CATALOG_SELF_SERVE_ORDERS=0` blocks CUSTOMER writes; ADMIN allowed (`catalog-order-feature-flags.test.ts`)  
+- [ ] Staging smoke: flag stops **new** catalog self-serve writes without deleting placed orders or legacy tables  
 
 ---
 

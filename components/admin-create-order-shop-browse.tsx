@@ -1,0 +1,354 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { ArrowLeft, Loader2 } from "lucide-react";
+import {
+  searchAdminCatalogPowers,
+  formatMoney,
+  type AdminCatalogPowerHit,
+} from "@/app/lib/admin-orders";
+import {
+  fetchStorefrontCards,
+  fetchStorefrontCardProducts,
+  fetchStorefrontFamilies,
+  type StorefrontCard,
+  type StorefrontFamily,
+  type StorefrontMembershipItem,
+} from "@/app/lib/admin-storefront";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { cn } from "@/lib/utils";
+
+type Step = "family" | "cards" | "products" | "powers";
+
+type Props = {
+  onPickPower: (power: AdminCatalogPowerHit, qty: number) => void;
+};
+
+function powerDisplay(power: AdminCatalogPowerHit): string {
+  return [
+    power.name || power.base,
+    `SPH ${power.sph.toFixed(2)}`,
+    `CYL ${power.cyl.toFixed(2)}`,
+    power.axis != null ? `Axis ${power.axis}` : null,
+    power.addition != null ? `ADD ${power.addition}` : null,
+    power.eye,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** Shop browse → detail → add power (admin-wrapped storefront). */
+export function AdminCreateOrderShopBrowse({ onPickPower }: Props) {
+  const [step, setStep] = useState<Step>("family");
+  const [families, setFamilies] = useState<StorefrontFamily[]>([]);
+  const [family, setFamily] = useState<StorefrontFamily | null>(null);
+  const [cards, setCards] = useState<StorefrontCard[]>([]);
+  const [card, setCard] = useState<StorefrontCard | null>(null);
+  const [products, setProducts] = useState<StorefrontMembershipItem[]>([]);
+  const [product, setProduct] = useState<StorefrontMembershipItem | null>(null);
+  const [powers, setPowers] = useState<AdminCatalogPowerHit[]>([]);
+  const [powerFilter, setPowerFilter] = useState("");
+  const [powerQuery, setPowerQuery] = useState("");
+  const [pickPower, setPickPower] = useState<AdminCatalogPowerHit | null>(null);
+  const [qty, setQty] = useState(1);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await fetchStorefrontFamilies();
+        if (!cancelled) {
+          setFamilies(
+            res.items.filter((f) => ["SV", "KT", "V2"].includes(f.code))
+          );
+        }
+      } catch {
+        if (!cancelled) setError("Could not load families.");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const loadCards = useCallback(async (fam: StorefrontFamily) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetchStorefrontCards({
+        familyCode: fam.code,
+        includeInactive: false,
+      });
+      setCards(res.items.filter((c) => c.isActive));
+      setStep("cards");
+    } catch {
+      setError("Could not load storefront cards.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const loadProducts = useCallback(async (c: StorefrontCard) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetchStorefrontCardProducts(c.id);
+      setProducts(res.items.filter((p) => p.isActive && p.source !== "excluded"));
+      setStep("products");
+    } catch {
+      setError("Could not load products.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const loadPowers = useCallback(
+    async (p: StorefrontMembershipItem, q?: string) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await searchAdminCatalogPowers({
+          productId: p.productId,
+          q: q?.trim() || undefined,
+          limit: 40,
+        });
+        setPowers(res.items);
+        setStep("powers");
+      } catch {
+        setError("Could not load powers.");
+      } finally {
+        setLoading(false);
+      }
+    },
+    []
+  );
+
+  function goBack() {
+    setError(null);
+    setPickPower(null);
+    if (step === "powers") {
+      setProduct(null);
+      setPowers([]);
+      setStep("products");
+      return;
+    }
+    if (step === "products") {
+      setCard(null);
+      setProducts([]);
+      setStep("cards");
+      return;
+    }
+    if (step === "cards") {
+      setFamily(null);
+      setCards([]);
+      setStep("family");
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-extrabold text-(--brand-text)">
+            Browse shop
+          </h3>
+          <p className="text-xs text-(--brand-text-muted)">
+            Family → card → product → power (same path as customer shop).
+          </p>
+        </div>
+        {step !== "family" ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="rounded-xl"
+            onClick={goBack}
+          >
+            <ArrowLeft className="size-3.5" /> Back
+          </Button>
+        ) : null}
+      </div>
+
+      {error ? (
+        <p className="text-sm text-red-600" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {loading ? (
+        <p className="flex items-center gap-2 text-sm text-(--brand-text-muted)">
+          <Loader2 className="size-4 animate-spin" /> Loading…
+        </p>
+      ) : null}
+
+      {step === "family" ? (
+        <ul className="grid gap-2 sm:grid-cols-3">
+          {families.map((f) => (
+            <li key={f.id}>
+              <button
+                type="button"
+                className="w-full rounded-xl border border-(--brand-card-border) px-3 py-3 text-left hover:bg-(--brand-primary)/5"
+                onClick={() => {
+                  setFamily(f);
+                  void loadCards(f);
+                }}
+              >
+                <div className="font-bold text-(--brand-text)">{f.name}</div>
+                <div className="text-xs text-(--brand-text-muted)">
+                  {f.cardCount} cards
+                </div>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      {step === "cards" && family ? (
+        <ul className="max-h-72 space-y-2 overflow-y-auto">
+          {cards.map((c) => (
+            <li key={c.id}>
+              <button
+                type="button"
+                className="w-full rounded-xl border border-(--brand-card-border) px-3 py-2 text-left text-sm hover:bg-(--brand-primary)/5"
+                onClick={() => {
+                  setCard(c);
+                  void loadProducts(c);
+                }}
+              >
+                <div className="font-semibold text-(--brand-text)">{c.name}</div>
+                <div className="text-xs text-(--brand-text-muted)">
+                  {c.productCount} products
+                  {c.filterSummary ? ` · ${c.filterSummary}` : ""}
+                </div>
+              </button>
+            </li>
+          ))}
+          {cards.length === 0 && !loading ? (
+            <li className="text-sm text-(--brand-text-muted)">No cards.</li>
+          ) : null}
+        </ul>
+      ) : null}
+
+      {step === "products" && card ? (
+        <ul className="max-h-72 space-y-2 overflow-y-auto">
+          {products.map((p) => (
+            <li key={p.productId}>
+              <button
+                type="button"
+                className="w-full rounded-xl border border-(--brand-card-border) px-3 py-2 text-left text-sm hover:bg-(--brand-primary)/5"
+                onClick={() => {
+                  setProduct(p);
+                  setPowerFilter("");
+                  setPowerQuery("");
+                  void loadPowers(p);
+                }}
+              >
+                <div className="font-semibold text-(--brand-text)">
+                  {p.summary || p.baseCode}
+                </div>
+                <div className="text-xs text-(--brand-text-muted)">
+                  {[p.familyName, p.coatingName, `${p.variantCount} variants`]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </div>
+              </button>
+            </li>
+          ))}
+          {products.length === 0 && !loading ? (
+            <li className="text-sm text-(--brand-text-muted)">No products.</li>
+          ) : null}
+        </ul>
+      ) : null}
+
+      {step === "powers" && product ? (
+        <div className="space-y-3">
+          <div className="text-sm font-semibold text-(--brand-text)">
+            {product.summary || product.baseCode}
+          </div>
+          <div className="flex gap-2">
+            <Input
+              value={powerFilter}
+              onChange={(e) => setPowerFilter(e.target.value)}
+              placeholder="Filter powers…"
+              className="h-10 rounded-xl"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              className="h-10 rounded-xl"
+              onClick={() => {
+                setPowerQuery(powerFilter.trim());
+                void loadPowers(product, powerFilter.trim());
+              }}
+            >
+              Apply
+            </Button>
+          </div>
+          <ul className="max-h-56 space-y-2 overflow-y-auto">
+            {powers.map((power) => (
+              <li key={power.id}>
+                <button
+                  type="button"
+                  onClick={() => setPickPower(power)}
+                  className={cn(
+                    "w-full rounded-xl border px-3 py-2 text-left text-sm",
+                    pickPower?.id === power.id
+                      ? "border-(--brand-primary) bg-(--brand-primary)/10"
+                      : "border-(--brand-card-border) hover:bg-(--brand-primary)/5"
+                  )}
+                >
+                  <div className="font-semibold text-(--brand-text)">
+                    {powerDisplay(power)}
+                  </div>
+                  <div className="text-xs text-(--brand-text-muted)">
+                    {formatMoney(power.price)} / pair · {power.available} available
+                  </div>
+                </button>
+              </li>
+            ))}
+            {powers.length === 0 && !loading ? (
+              <li className="text-sm text-(--brand-text-muted)">
+                {powerQuery
+                  ? "No powers match that filter."
+                  : "No in-stock powers for this product."}
+              </li>
+            ) : null}
+          </ul>
+          {pickPower ? (
+            <div className="flex flex-wrap items-end gap-3 rounded-xl border border-(--brand-card-border) p-3">
+              <label className="text-sm font-semibold text-(--brand-label)">
+                Qty
+                <Input
+                  type="number"
+                  min={1}
+                  className="mt-1 h-10 w-24 rounded-xl"
+                  value={qty}
+                  onChange={(e) =>
+                    setQty(Math.max(1, Math.round(Number(e.target.value) || 1)))
+                  }
+                />
+              </label>
+              <Button
+                type="button"
+                className="h-10 rounded-xl bg-(--brand-primary) font-bold"
+                onClick={() => {
+                  onPickPower(pickPower, qty);
+                  setPickPower(null);
+                  setQty(1);
+                }}
+              >
+                Add to cart
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}

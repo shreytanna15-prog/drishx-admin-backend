@@ -1,9 +1,11 @@
 # PHASE-C — Shop parity (storefront → buy) + mobile UI restore
 
-**Status:** Planned  
+**Status:** Done (code) — baseline SHA recorded; SV/KT/V2 buy fenced; staging §D pending Gate 3  
 **Depends on:** PHASE-B (cart accepts power lines)  
 **Repos:** `drishx-web-app`, `drishx-mobile-app`, `drishx-admin-backend` (storefront/product APIs as needed)  
 **Read:** [STOREFRONT-CATALOG-AND-NAV-SPLIT.md](../stock-management/STOREFRONT-CATALOG-AND-NAV-SPLIT.md), [00-PRESERVE-BEHAVIOURS.md](./00-PRESERVE-BEHAVIOURS.md), [DEV-FEEDBACK-LOOP.md](./DEV-FEEDBACK-LOOP.md)
+
+**Mobile UI baseline SHA (locked):** `a0ff572d084bd89e2f30b1295a395bc0e9ea1bbd` (`4095b63^` — pre storefront-card redesign). Presentation for list cards + PDP chrome re-applied onto `/api/storefront/*` + catalog powers; SV/KT/V2 buy never lands on legacy `lens-product`.
 
 **Finance:** Show today’s selling price; do not redesign pair money UI.
 

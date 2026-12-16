@@ -106,7 +106,7 @@ async function parseBulkLine(
       line: {
         userId: actingUserId,
         lensType: mappedType,
-        lensId: "",
+        lensId: null,
         cartLineKey,
         quantity: Math.max(1, Math.round(quantity)),
         unitPrice,

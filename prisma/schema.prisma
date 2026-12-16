@@ -630,7 +630,8 @@ model CartReservation {
   user             User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   userId           String
   lensType         LensType
-  lensId           String
+  /// Nullable for catalog-native lines (identity is lensProductPowerId). Legacy lines keep lensId.
+  lensId           String?
   lensProductPowerId String?
   lensProductPower   LensProductPower? @relation(fields: [lensProductPowerId], references: [id], onDelete: SetNull)
   cartLineKey      String
@@ -819,27 +820,32 @@ model OrderModificationRequest {
 }
 
 model AlternatePowerSuggestion {
-  id            String                    @id @default(cuid())
-  order         Order                     @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  orderId       String
-  forVersion    OrderPowerVersion         @relation(fields: [forVersionId], references: [id], onDelete: Cascade)
-  forVersionId  String
-  sph           Decimal
-  cyl           Decimal?
-  axis          Int?
-  add           Decimal?
-  eye           String?
-  lensType      LensType
-  lensId        String
-  availability  AlternateAvailability
-  etaDays       Int?
-  distanceScore Float
-  status        AlternateSuggestionStatus @default(PENDING)
-  createdAt     DateTime                  @default(now())
-  updatedAt     DateTime                  @updatedAt
+  id                 String                    @id @default(cuid())
+  order              Order                     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId            String
+  forVersion         OrderPowerVersion         @relation(fields: [forVersionId], references: [id], onDelete: Cascade)
+  forVersionId       String
+  sph                Decimal
+  cyl                Decimal?
+  axis               Int?
+  add                Decimal?
+  eye                String?
+  lensType           LensType
+  /// Legacy leaf id (historical / dual-path suggestions).
+  lensId             String?
+  /// Catalog power leaf for pure catalog orders.
+  lensProductPowerId String?
+  lensProductPower   LensProductPower?         @relation(fields: [lensProductPowerId], references: [id], onDelete: Restrict)
+  availability       AlternateAvailability
+  etaDays            Int?
+  distanceScore      Float
+  status             AlternateSuggestionStatus @default(PENDING)
+  createdAt          DateTime                  @default(now())
+  updatedAt          DateTime                  @updatedAt
 
   @@index([orderId, status])
   @@index([forVersionId])
+  @@index([lensProductPowerId])
 }
 
 /// Key/value app configuration (e.g. alternate-power nearest rules).
@@ -1712,6 +1718,7 @@ model LensProductPower {
   procurementRequests      ProcurementRequest[]
   orders                   Order[]
   orderPowerVersions       OrderPowerVersion[]
+  alternatePowerSuggestions AlternatePowerSuggestion[]
   cartReservations         CartReservation[]
   wholesaleOrderLineItems  WholesaleOrderLineItem[]
   returnRequestItems       ReturnRequestItem[]

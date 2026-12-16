@@ -230,7 +230,7 @@ export async function POST(req: NextRequest) {
     const row = await upsertCartReservation({
       userId: actingUserId,
       lensType,
-      lensId: lensId || "",
+      lensId: lensId || null,
       cartLineKey,
       quantity: Math.max(1, Math.round(quantity)),
       unitPrice,

@@ -1,6 +1,6 @@
 # PHASE-E — Wholesale matrix → catalog power leaves
 
-**Status:** Planned  
+**Status:** Done (code) — compare script + WHOLESALE-LEGACY-MAP; catalog-native wholesale cart; mobile fence; staging §F pending Gate 3  
 **Depends on:** PHASE-B; ideally PHASE-C for naming  
 **Repos:** `drishx-admin-backend`, `drishx-web-app`, `drishx-mobile-app`  
 **Read:** [00-CONTEXT.md](./00-CONTEXT.md), [00-PRESERVE-BEHAVIOURS.md](./00-PRESERVE-BEHAVIOURS.md), [DEV-FEEDBACK-LOOP.md](./DEV-FEEDBACK-LOOP.md)

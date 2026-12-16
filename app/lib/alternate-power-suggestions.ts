@@ -7,6 +7,7 @@ import {
   type OrderPowerVersion,
 } from "@prisma/client";
 import { getAlternatePowerSettings } from "./alternate-power-settings";
+import { getCatalogReservedForPowers } from "./catalog/catalog-stock-position";
 import { getAvailableQuantity } from "./order-inventory";
 import { prisma } from "./prisma";
 import {
@@ -17,7 +18,8 @@ import {
 } from "./related-lenses";
 
 export type AlternateCandidate = {
-  lensId: string;
+  lensId: string | null;
+  lensProductPowerId?: string | null;
   lensType: LensType;
   sph: number;
   cyl: number | null;
@@ -336,11 +338,130 @@ export async function findWarehouseAlternateCandidates(
 }
 
 export type SupplierProcurableInput = {
-  lensId: string;
+  lensId?: string;
+  lensProductPowerId?: string;
   etaDays?: number | null;
   sph?: number;
   cyl?: number | null;
 };
+
+/**
+ * Catalog-native warehouse alternates: sibling powers on the same variant (then same product).
+ */
+export async function findCatalogWarehouseAlternateCandidates(
+  order: Pick<Order, "lensType" | "quantity"> & {
+    sph?: unknown;
+    cyl?: unknown | null;
+    axis?: unknown | null;
+    add?: unknown | null;
+    eye?: string | null;
+  },
+  powerId: string
+): Promise<AlternateCandidate[]> {
+  const settings = await getAlternatePowerSettings();
+  const currentSph = toNum(order.sph);
+  if (currentSph === null) return [];
+  const current = { sph: currentSph, cyl: toNum(order.cyl) };
+
+  const leaf = await prisma.lensProductPower.findUnique({
+    where: { id: powerId },
+    include: {
+      lensProductVariant: {
+        include: { product: { include: { family: true } }, addition: true },
+      },
+    },
+  });
+  if (!leaf) return [];
+
+  const sameVariantRows = await prisma.lensProductPower.findMany({
+    where: {
+      lensProductVariantId: leaf.lensProductVariantId,
+      id: { not: powerId },
+    },
+    take: 400,
+  });
+
+  let matchKind: AlternateCandidate["matchKind"] = "SAME_PRODUCT";
+  let sourceRows = sameVariantRows;
+  if (sourceRows.length === 0) {
+    matchKind = "SIMILAR_PRODUCT";
+    sourceRows = await prisma.lensProductPower.findMany({
+      where: {
+        lensProductVariant: { productId: leaf.lensProductVariant.productId },
+        id: { not: powerId },
+      },
+      take: 400,
+    });
+  }
+
+  const reservedMap = await getCatalogReservedForPowers(sourceRows.map((r) => r.id));
+  const addition = leaf.lensProductVariant.addition;
+  const addValue = addition ? toNum(addition.value) : toNum(order.add);
+  const eyeValue =
+    leaf.lensProductVariant.eye?.trim() ||
+    (typeof order.eye === "string" ? order.eye.trim() : null) ||
+    null;
+  const axisValue = leaf.lensProductVariant.axis ?? toNum(order.axis);
+
+  const seenPowers = new Set<string>();
+  const candidates: AlternateCandidate[] = [];
+  for (const row of sourceRows) {
+    const sph = toNum(row.sph);
+    if (sph === null) continue;
+    const cyl = toNum(row.cyl);
+    if (
+      Math.abs(sph - current.sph) < 1e-9 &&
+      Math.abs((cyl ?? 0) - (current.cyl ?? 0)) < 1e-9
+    ) {
+      continue;
+    }
+    const distanceScore = powerDistance({ sph, cyl }, current);
+    if (distanceScore > settings.hardMaxDistanceScore + 1e-9) continue;
+    const powerKey = `${sph}|${cyl ?? ""}`;
+    if (seenPowers.has(powerKey)) continue;
+    seenPowers.add(powerKey);
+
+    const reserved = reservedMap.get(row.id) ?? 0;
+    const available = Math.max(0, row.quantity - row.blockedQty - reserved);
+    const inStock = available >= order.quantity;
+    candidates.push({
+      lensId: row.legacyLensId ?? null,
+      lensProductPowerId: row.id,
+      lensType: order.lensType,
+      sph,
+      cyl,
+      axis: axisValue !== null ? Math.round(axisValue) : null,
+      add: addValue,
+      eye: eyeValue,
+      quantity: row.quantity,
+      distanceScore,
+      availability: inStock
+        ? AlternateAvailability.WAREHOUSE
+        : AlternateAvailability.OUT_OF_STOCK,
+      etaDays: null,
+      matchKind,
+    });
+  }
+
+  const preferred = candidates.filter((c) =>
+    withinConfiguredDelta(
+      c.sph,
+      c.cyl,
+      current,
+      settings.maxSphDelta,
+      settings.maxCylDelta
+    )
+  );
+  const preferredKeys = new Set(preferred.map((c) => `${c.sph}|${c.cyl ?? ""}`));
+  const fill = candidates.filter(
+    (c) => !preferredKeys.has(`${c.sph}|${c.cyl ?? ""}`)
+  );
+  const ranked = [
+    ...sortCandidates(preferred, settings.preferWarehouse),
+    ...sortCandidates(fill, settings.preferWarehouse),
+  ];
+  return ranked.slice(0, settings.maxSuggestions);
+}
 
 /**
  * Persist warehouse suggestions (+ optional staff-confirmed supplier options) for an NA version.
@@ -348,7 +469,8 @@ export type SupplierProcurableInput = {
 export async function createAlternateSuggestionsForVersion(input: {
   order: Order;
   version: OrderPowerVersion;
-  lensId: string;
+  lensId?: string | null;
+  lensProductPowerId?: string | null;
   supplierOptions?: SupplierProcurableInput[];
 }) {
   const settings = await getAlternatePowerSettings();
@@ -360,10 +482,22 @@ export async function createAlternateSuggestionsForVersion(input: {
     add: input.version.add ?? input.order.add,
     eye: input.version.eye ?? input.order.eye,
   };
-  const warehouse = await findWarehouseAlternateCandidates(
-    referenceOrder,
-    input.lensId
-  );
+
+  const catalogPowerId =
+    input.lensProductPowerId?.trim() ||
+    input.version.lensProductPowerId?.trim() ||
+    input.order.lensProductPowerId?.trim() ||
+    "";
+  const legacyLensId =
+    input.lensId?.trim() ||
+    input.version.lensId?.trim() ||
+    "";
+
+  const warehouse = catalogPowerId
+    ? await findCatalogWarehouseAlternateCandidates(referenceOrder, catalogPowerId)
+    : legacyLensId
+      ? await findWarehouseAlternateCandidates(referenceOrder, legacyLensId)
+      : [];
 
   await prisma.alternatePowerSuggestion.updateMany({
     where: {
@@ -382,7 +516,8 @@ export async function createAlternateSuggestionsForVersion(input: {
     add: number | null;
     eye: string | null;
     lensType: LensType;
-    lensId: string;
+    lensId: string | null;
+    lensProductPowerId: string | null;
     availability: AlternateAvailability;
     etaDays: number | null;
     distanceScore: number;
@@ -396,6 +531,7 @@ export async function createAlternateSuggestionsForVersion(input: {
     eye: c.eye,
     lensType: c.lensType,
     lensId: c.lensId,
+    lensProductPowerId: c.lensProductPowerId ?? null,
     availability: c.availability,
     etaDays: null,
     distanceScore: c.distanceScore,
@@ -403,23 +539,63 @@ export async function createAlternateSuggestionsForVersion(input: {
 
   const currentSph = toNum(input.version.sph) ?? toNum(input.order.sph);
   const currentCyl = toNum(input.version.cyl) ?? toNum(input.order.cyl);
-  const seen = new Set(rows.map((r) => r.lensId));
+  const seen = new Set(
+    rows.map((r) => r.lensProductPowerId || r.lensId).filter(Boolean) as string[]
+  );
   const current = {
     sph: currentSph ?? 0,
     cyl: currentCyl,
   };
 
   for (const opt of input.supplierOptions ?? []) {
-    if (!opt.lensId || seen.has(opt.lensId)) continue;
+    if (opt.lensProductPowerId) {
+      if (seen.has(opt.lensProductPowerId)) continue;
+      const power = await prisma.lensProductPower.findUnique({
+        where: { id: opt.lensProductPowerId },
+        include: { lensProductVariant: { include: { addition: true } } },
+      });
+      if (!power) continue;
+      const sph = opt.sph ?? toNum(power.sph);
+      if (sph === null || currentSph === null) continue;
+      const cyl = opt.cyl !== undefined ? opt.cyl : toNum(power.cyl);
+      const distanceScore = powerDistance({ sph, cyl }, current);
+      if (distanceScore > settings.hardMaxDistanceScore + 1e-9) continue;
+      seen.add(opt.lensProductPowerId);
+      rows.push({
+        orderId: input.order.id,
+        forVersionId: input.version.id,
+        sph,
+        cyl,
+        axis: power.lensProductVariant.axis ?? null,
+        add: power.lensProductVariant.addition
+          ? toNum(power.lensProductVariant.addition.value)
+          : null,
+        eye: power.lensProductVariant.eye ?? input.order.eye ?? null,
+        lensType: input.order.lensType,
+        lensId: power.legacyLensId ?? null,
+        lensProductPowerId: power.id,
+        availability: AlternateAvailability.SUPPLIER,
+        etaDays:
+          opt.etaDays !== undefined &&
+          opt.etaDays !== null &&
+          Number.isFinite(Number(opt.etaDays))
+            ? Math.max(0, Math.floor(Number(opt.etaDays)))
+            : 2,
+        distanceScore,
+      });
+      continue;
+    }
+
+    if (!opt.lensId || seen.has(opt.lensId) || !legacyLensId) continue;
 
     let lens: SiblingRow | null =
-      (await loadSameProductSiblings(input.order.lensType, input.lensId)).find(
+      (await loadSameProductSiblings(input.order.lensType, legacyLensId)).find(
         (s) => s.id === opt.lensId
       ) ?? null;
 
     if (!lens) {
-      const similar = await loadSimilarProductRows(input.order.lensType, input.lensId, [
-        input.lensId,
+      const similar = await loadSimilarProductRows(input.order.lensType, legacyLensId, [
+        legacyLensId,
       ]);
       lens = similar.find((s) => s.id === opt.lensId) ?? null;
     }
@@ -441,7 +617,7 @@ export async function createAlternateSuggestionsForVersion(input: {
     if (
       isSameLensPower(
         { id: opt.lensId, sph, cyl },
-        { id: input.lensId, sph: currentSph, cyl: currentCyl }
+        { id: legacyLensId, sph: currentSph, cyl: currentCyl }
       )
     ) {
       continue;
@@ -466,6 +642,7 @@ export async function createAlternateSuggestionsForVersion(input: {
           : input.order.eye ?? null,
       lensType: input.order.lensType,
       lensId: opt.lensId,
+      lensProductPowerId: null,
       availability: AlternateAvailability.SUPPLIER,
       etaDays:
         opt.etaDays !== undefined &&

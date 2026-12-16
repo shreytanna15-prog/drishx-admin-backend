@@ -63,14 +63,16 @@ function parseWholesaleBody(body: Record<string, unknown>): {
   coating: string | null;
   item: string | null;
   lensTypeLabel: string | null;
+  catalogNative: boolean;
+  primaryPowerId: string | null;
 } | null {
-  const lensId = typeof body.lensId === "string" ? body.lensId : null;
+  const rawLensId = typeof body.lensId === "string" ? body.lensId.trim() : "";
   const lensType = parseLensType(body.lensType);
   const gridMode = parseGridMode(body.gridMode);
   const unitPrice = Number(body.unitPrice);
   const defaultPairsPerCell = Number(body.defaultPairsPerCell ?? 1);
 
-  if (!lensId || !lensType || !gridMode) {
+  if (!lensType || !gridMode) {
     return null;
   }
 
@@ -105,6 +107,22 @@ function parseWholesaleBody(body: Record<string, unknown>): {
     }
   }
 
+  const bodyPowerId =
+    typeof body.lensProductPowerId === "string"
+      ? body.lensProductPowerId.trim()
+      : "";
+  if (bodyPowerId && Object.keys(powerIdOverrides).length === 0) {
+    // Single-power catalog batch: treat as one override keyed by identity.
+    powerIdOverrides["catalog"] = bodyPowerId;
+  }
+
+  const catalogNative = Object.keys(powerIdOverrides).length > 0;
+  // Catalog-native batches may omit legacy lensId (empty-string sentinel until nullable migration).
+  if (!catalogNative && !rawLensId) {
+    return null;
+  }
+  const lensId = catalogNative ? rawLensId || "" : rawLensId;
+
   const qtyOverrides: Record<string, number> = {};
   if (body.qtyOverrides && typeof body.qtyOverrides === "object") {
     for (const [key, value] of Object.entries(
@@ -116,6 +134,11 @@ function parseWholesaleBody(body: Record<string, unknown>): {
       }
     }
   }
+
+  const primaryPowerId =
+    bodyPowerId ||
+    Object.values(powerIdOverrides)[0] ||
+    null;
 
   return {
     input: {
@@ -143,6 +166,8 @@ function parseWholesaleBody(body: Record<string, unknown>): {
     item: typeof body.item === "string" ? body.item : null,
     lensTypeLabel:
       typeof body.lensTypeLabel === "string" ? body.lensTypeLabel : null,
+    catalogNative,
+    primaryPowerId,
   };
 }
 
@@ -227,7 +252,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           error:
-            "lensId, lensType, gridMode, ranges, unitPrice, and defaultPairsPerCell are required.",
+            "lensType, gridMode, ranges, unitPrice, and defaultPairsPerCell are required (plus lensId or powerIdOverrides / lensProductPowerId).",
         },
         { status: 400 }
       );
@@ -250,21 +275,48 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const lensExists = await lensExistsForCart(lensType, parsed.input.lensId);
-    if (!lensExists) {
-      return NextResponse.json({ error: "Lens not found." }, { status: 404 });
+    let onHand = 0;
+    if (parsed.catalogNative) {
+      const overrideIds = [
+        ...new Set(Object.values(parsed.input.powerIdOverrides ?? {})),
+      ];
+      const existing = await prisma.lensProductPower.findMany({
+        where: { id: { in: overrideIds } },
+        select: { id: true, quantity: true, blockedQty: true },
+      });
+      if (existing.length !== overrideIds.length) {
+        return NextResponse.json(
+          { error: "One or more catalog power leaves were not found." },
+          { status: 404 }
+        );
+      }
+      onHand = existing.reduce(
+        (sum, leaf) =>
+          sum + Math.max(0, Number(leaf.quantity) - Number(leaf.blockedQty)),
+        0
+      );
+    } else {
+      const lensExists = await lensExistsForCart(lensType, parsed.input.lensId);
+      if (!lensExists) {
+        return NextResponse.json({ error: "Lens not found." }, { status: 404 });
+      }
+      onHand = await getLensOnHandQuantity(lensType, parsed.input.lensId);
     }
 
-    const cartLineKey = buildWholesaleCartLineKey(parsed.input.lensId, spec);
+    const cartLineKeyIdentity = parsed.catalogNative
+      ? `power:${parsed.primaryPowerId ?? "batch"}`
+      : parsed.input.lensId;
+    const cartLineKey = buildWholesaleCartLineKey(cartLineKeyIdentity, spec);
     const row = await upsertWholesaleCartReservation({
       userId: actingUserId,
       lensType,
-      lensId: parsed.input.lensId,
+      lensId: parsed.input.lensId || null,
       cartLineKey,
       lineType: CartLineType.WHOLESALE,
       wholesaleSpec: spec,
       quantity: totalPieces,
       unitPrice: parsed.unitPrice,
+      lensProductPowerId: parsed.primaryPowerId,
       sph: null,
       cyl: null,
       add: null,
@@ -275,7 +327,6 @@ export async function POST(req: NextRequest) {
       lensTypeLabel: parsed.lensTypeLabel,
     });
 
-    const onHand = await getLensOnHandQuantity(lensType, row.lensId);
     const item = mapReservationToCartItem(row, onHand);
 
     return NextResponse.json({
