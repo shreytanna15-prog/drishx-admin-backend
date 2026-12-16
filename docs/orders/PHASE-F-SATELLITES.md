@@ -1,6 +1,6 @@
 # PHASE-F — Satellites (labels, alternate power, cancel polish, dual-read GST **display**)
 
-**Status:** Planned  
+**Status:** Done (code) — catalog alternate NA/accept; dual-read labels; cancel restore wiring; staging satellites pending Gate 3  
 **Depends on:** PHASE-A minimum; complete after B–E as items unblock  
 **Repos:** mainly `drishx-admin-backend` (+ client display helpers)  
 **Read:** [00-PRESERVE-BEHAVIOURS.md](./00-PRESERVE-BEHAVIOURS.md), [ACCEPTANCE-EDGE-CASES.md](./ACCEPTANCE-EDGE-CASES.md), [DEV-FEEDBACK-LOOP.md](./DEV-FEEDBACK-LOOP.md)
@@ -59,7 +59,7 @@ Align with PRESERVE §6 and CLIENT-FOLLOW-ONS §2:
 - Void txn / reverse loyalty / void unpaid invoice  
 - Audit  
 
-Verify end-to-end for catalog-power orders (partially shipped — close gaps).
+Verify end-to-end for catalog-power orders (catalog cancel restore + alternate catalog path shipped; staging Gate 3 still required).
 
 ### 6. Fulfillment polish
 

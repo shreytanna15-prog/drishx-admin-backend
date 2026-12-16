@@ -22,6 +22,11 @@ import {
   recordAuditEvent,
 } from "./audit";
 import {
+  calculateCatalogReservation,
+  cancelCatalogOrderStock,
+  recordCatalogReservation,
+} from "./catalog/catalog-order-stock";
+import {
   computeOrderReservedQuantity,
   getOrderLensId,
 } from "./order-inventory";
@@ -199,8 +204,26 @@ export async function markPowerNotAvailable(input: {
   }
   if (!version) throw new Error("Could not resolve power version.");
 
+  const catalogPowerId =
+    version.lensProductPowerId?.trim() || order.lensProductPowerId?.trim() || "";
   const lensId = version.lensId ?? getOrderLensId(order);
-  if (!lensId) throw new Error("Order has no lens to suggest alternates for.");
+  if (!catalogPowerId && !lensId) {
+    throw new Error("Order has no lens or catalog power to suggest alternates for.");
+  }
+
+  if (catalogPowerId && order.reservedQuantity > 0) {
+    await prisma.$transaction(async (tx) => {
+      await cancelCatalogOrderStock({
+        tx,
+        order,
+        actor: {
+          actorType: "HUMAN",
+          actorUserId: input.actorUserId,
+          actorName: null,
+        },
+      });
+    });
+  }
 
   const updatedVersion = await prisma.orderPowerVersion.update({
     where: { id: version.id },
@@ -219,7 +242,8 @@ export async function markPowerNotAvailable(input: {
   const suggestions = await createAlternateSuggestionsForVersion({
     order,
     version: updatedVersion,
-    lensId,
+    lensId: lensId || null,
+    lensProductPowerId: catalogPowerId || null,
     supplierOptions: input.supplierOptions,
   });
 
@@ -366,19 +390,35 @@ export async function acceptAlternateSuggestion(input: {
   });
   const nextNumber = (latestVersion?.versionNumber ?? 0) + 1;
 
-  const onHand = await readLensOnHand(suggestion.lensType, suggestion.lensId);
-  const reservedQty = await computeOrderReservedQuantity(
-    suggestion.lensType,
-    suggestion.lensId,
-    onHand,
-    order.quantity
-  );
-  const needsProcurement = reservedQty < order.quantity;
-  const nextStatus = needsProcurement
-    ? OrderStatus.AWAITING_PROCUREMENT
-    : OrderStatus.PENDING;
+  const catalogPowerId = suggestion.lensProductPowerId?.trim() || "";
+  const isCatalogAccept = Boolean(catalogPowerId) || Boolean(order.lensProductPowerId);
 
-  const lensFields = lensIdFields(suggestion.lensType, suggestion.lensId);
+  let reservedQty = 0;
+  let needsProcurement = false;
+  let nextStatus: OrderStatus = OrderStatus.PENDING;
+  let lensFields = {
+    singleVisionLensId: null as string | null,
+    kryptokLensId: null as string | null,
+    progressiveLensId: null as string | null,
+  };
+
+  if (!isCatalogAccept) {
+    if (!suggestion.lensId) {
+      throw new Error("Suggestion has no lens to accept.");
+    }
+    const onHand = await readLensOnHand(suggestion.lensType, suggestion.lensId);
+    reservedQty = await computeOrderReservedQuantity(
+      suggestion.lensType,
+      suggestion.lensId,
+      onHand,
+      order.quantity
+    );
+    needsProcurement = reservedQty < order.quantity;
+    nextStatus = needsProcurement
+      ? OrderStatus.AWAITING_PROCUREMENT
+      : OrderStatus.PENDING;
+    lensFields = lensIdFields(suggestion.lensType, suggestion.lensId);
+  }
 
   const result = await prisma.$transaction(async (tx) => {
     await tx.orderPowerVersion.updateMany({
@@ -409,6 +449,41 @@ export async function acceptAlternateSuggestion(input: {
       data: { status: AlternateSuggestionStatus.ACCEPTED },
     });
 
+    let catalogReserved = reservedQty;
+    let catalogNeedsProcurement = needsProcurement;
+    let catalogStatus = nextStatus;
+    const acceptPowerId = catalogPowerId || order.lensProductPowerId;
+
+    if (isCatalogAccept) {
+      if (!acceptPowerId) {
+        throw new Error("Suggestion has no catalog power to accept.");
+      }
+      // Prefer LIVE full coverage; fall back to NON_LIVE partial reserve for procurement restart.
+      try {
+        const liveReserve = await calculateCatalogReservation(
+          tx,
+          acceptPowerId,
+          Math.round(order.quantity),
+          true
+        );
+        catalogReserved = liveReserve.reservedQuantity;
+        catalogNeedsProcurement = false;
+        catalogStatus = OrderStatus.PENDING;
+      } catch {
+        const soft = await calculateCatalogReservation(
+          tx,
+          acceptPowerId,
+          Math.round(order.quantity),
+          false
+        );
+        catalogReserved = soft.reservedQuantity;
+        catalogNeedsProcurement = catalogReserved < order.quantity;
+        catalogStatus = catalogNeedsProcurement
+          ? OrderStatus.AWAITING_PROCUREMENT
+          : OrderStatus.PENDING;
+      }
+    }
+
     const newVersion = await tx.orderPowerVersion.create({
       data: {
         orderId: order.id,
@@ -419,10 +494,11 @@ export async function acceptAlternateSuggestion(input: {
         add: suggestion.add,
         eye: suggestion.eye,
         lensType: suggestion.lensType,
-        lensId: suggestion.lensId,
+        lensId: isCatalogAccept ? null : suggestion.lensId,
+        lensProductPowerId: isCatalogAccept ? acceptPowerId : null,
         source: PowerVersionSource.ALTERNATE,
         status: PowerVersionStatus.ACTIVE,
-        reservedQuantity: reservedQty,
+        reservedQuantity: isCatalogAccept ? catalogReserved : reservedQty,
         pickedQuantity: 0,
         createdById: input.actorUserId,
         acceptedById: input.actorUserId,
@@ -435,28 +511,60 @@ export async function acceptAlternateSuggestion(input: {
       where: { id: order.id },
       data: {
         ...lensFields,
+        ...(isCatalogAccept
+          ? {
+              lensProductPowerId: acceptPowerId,
+              singleVisionLensId: null,
+              kryptokLensId: null,
+              progressiveLensId: null,
+            }
+          : { lensProductPowerId: null }),
         lensType: suggestion.lensType,
         sph: suggestion.sph,
         cyl: suggestion.cyl,
         axis: suggestion.axis,
         add: suggestion.add,
         eye: suggestion.eye,
-        reservedQuantity: reservedQty,
+        reservedQuantity: isCatalogAccept ? catalogReserved : reservedQty,
         pickedQuantity: 0,
-        status: nextStatus,
+        status: isCatalogAccept ? catalogStatus : nextStatus,
       },
     });
+
+    if (isCatalogAccept && acceptPowerId && catalogReserved > 0) {
+      const leaf = await tx.lensProductPower.findUniqueOrThrow({
+        where: { id: acceptPowerId },
+        select: { quantity: true },
+      });
+      await recordCatalogReservation({
+        tx,
+        powerId: acceptPowerId,
+        orderId: order.id,
+        quantity: catalogReserved,
+        onHand: leaf.quantity,
+        actor: {
+          actorType: "HUMAN",
+          actorUserId: input.actorUserId,
+          actorName: null,
+        },
+      });
+    }
 
     await logOrderActivity(tx, {
       orderId: order.id,
       actorUserId: input.actorUserId,
       action: "ALTERNATE_ACCEPTED",
-      message: `Alternate power accepted as Version ${nextNumber}. Fulfilment restarted (${needsProcurement ? "Awaiting Procurement" : "Pending"}).`,
+      message: `Alternate power accepted as Version ${nextNumber}. Fulfilment restarted (${
+        (isCatalogAccept ? catalogNeedsProcurement : needsProcurement)
+          ? "Awaiting Procurement"
+          : "Pending"
+      }).`,
       metadata: {
         suggestionId: suggestion.id,
         versionId: newVersion.id,
         versionNumber: nextNumber,
-        status: nextStatus,
+        status: isCatalogAccept ? catalogStatus : nextStatus,
+        lensProductPowerId: isCatalogAccept ? acceptPowerId : null,
       },
     });
 

@@ -189,7 +189,7 @@ export async function releaseUserReservations(userId: string) {
 export type UpsertCartReservationInput = {
   userId: string;
   lensType: LensType;
-  lensId: string;
+  lensId?: string | null;
   cartLineKey: string;
   quantity: number;
   unitPrice: number;
@@ -247,7 +247,7 @@ function buildCartReservationPayload(
 
   return {
     lensType,
-    lensId,
+    lensId: lensId?.trim() || null,
     cartLineKey,
     lineType: lineType ?? CartLineType.RETAIL,
     wholesaleSpec: wholesaleSpec ?? undefined,
@@ -419,12 +419,16 @@ export async function bulkUpsertCartReservations(
   const lensRefs = new Map<string, { lensType: LensType; lensId: string; quantity: number }>();
   for (const line of lines) {
     if (line.lensProductPowerId?.trim()) continue;
-    const key = `${line.lensType}:${line.lensId}`;
+    const legacyLensId = line.lensId?.trim();
+    if (!legacyLensId) {
+      throw new Error("lensId or lensProductPowerId is required.");
+    }
+    const key = `${line.lensType}:${legacyLensId}`;
     const existing = lensRefs.get(key);
     if (!existing || line.quantity > existing.quantity) {
       lensRefs.set(key, {
         lensType: line.lensType,
-        lensId: line.lensId,
+        lensId: legacyLensId,
         quantity: line.quantity,
       });
     }
@@ -563,7 +567,7 @@ export async function consumeCartReservation(userId: string, cartLineKey: string
 
 export function mapReservationToCartItem(row: CartReservation, lensOnHand = 0) {
   return {
-    id: row.lensProductPowerId ?? row.lensId,
+    id: row.lensProductPowerId ?? row.lensId ?? row.cartLineKey,
     cartLineId: row.cartLineKey,
     cartLineKey: row.cartLineKey,
     lineType: row.lineType,

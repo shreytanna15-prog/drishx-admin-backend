@@ -80,4 +80,6 @@ New path/edge found in code → update docs **in the same PR** (see feedback loo
 
 - Stock SoT: `docs/stock-management/`  
 - Walk-in Path C: `docs/requested-changes.md`  
-- Client follow-ons pointer: `docs/stock-management/CLIENT-FOLLOW-ONS.md`
+- Client follow-ons pointer: `docs/stock-management/CLIENT-FOLLOW-ONS.md`  
+- Staging Gate 3 run sheet: [STAGING-ACCEPTANCE-RUN-2026-12-16.md](./STAGING-ACCEPTANCE-RUN-2026-12-16.md)  
+- Wholesale map: [WHOLESALE-LEGACY-MAP.md](./WHOLESALE-LEGACY-MAP.md)

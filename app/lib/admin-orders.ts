@@ -1067,6 +1067,7 @@ export type AdminCatalogPowerHit = {
 
 export async function searchAdminCatalogPowers(params: {
   q?: string;
+  productId?: string;
   page?: number;
   limit?: number;
 }): Promise<{ items: AdminCatalogPowerHit[]; total?: number; hasMore?: boolean }> {
@@ -1075,6 +1076,7 @@ export async function searchAdminCatalogPowers(params: {
     limit: String(params.limit ?? 24),
   });
   if (params.q?.trim()) qs.set("q", params.q.trim());
+  if (params.productId?.trim()) qs.set("productId", params.productId.trim());
   return adminFetch(`/api/catalog/powers?${qs}`);
 }
 

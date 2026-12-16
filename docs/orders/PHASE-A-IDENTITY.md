@@ -1,6 +1,6 @@
 # PHASE-A — Order identity = catalog power leaf
 
-**Status:** Planned  
+**Status:** Done (code) — staging ACCEPTANCE §A pending Gate 3  
 **Depends on:** Stock S4+ shipped; catalog leaves priced  
 **Repos:** `drishx-admin-backend` (schema + place APIs + serializers foundation)  
 **Read:** [00-CONTEXT.md](./00-CONTEXT.md), [00-PRESERVE-BEHAVIOURS.md](./00-PRESERVE-BEHAVIOURS.md), [DEV-FEEDBACK-LOOP.md](./DEV-FEEDBACK-LOOP.md), [README.md](./README.md)

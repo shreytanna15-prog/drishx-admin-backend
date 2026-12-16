@@ -16,7 +16,10 @@ import { placeCatalogWholesaleBatch } from "../../../lib/catalog/place-catalog-w
 import { groupCatalogWholesaleRows } from "../../../lib/catalog/wholesale-batch-grouping";
 import { CatalogOrderStockError } from "../../../lib/catalog/catalog-order-stock";
 import { assertCatalogSelfServeAllowed } from "../../../lib/catalog/catalog-order-feature-flags";
-import { resolveCatalogLiveMode } from "../../../lib/catalog/catalog-order-live-policy";
+import {
+  CatalogLivePolicyError,
+  resolveCatalogLiveMode,
+} from "../../../lib/catalog/catalog-order-live-policy";
 import { buildAuditRequestContext } from "../../../lib/audit";
 import { requireStaffPermission } from "../../../lib/staff-access";
 import {
@@ -136,7 +139,20 @@ export async function POST(req: NextRequest) {
           { status: 503 }
         );
       }
-      const { live } = resolveCatalogLiveMode(body?.stockMode, session.role);
+      let live: boolean;
+      try {
+        live = resolveCatalogLiveMode(body?.stockMode, session.role, {
+          rejectNonLive: true,
+        }).live;
+      } catch (err) {
+        if (err instanceof CatalogLivePolicyError) {
+          return NextResponse.json(
+            { error: err.message, code: err.code },
+            { status: err.status }
+          );
+        }
+        throw err;
+      }
       const deliveryServiceId = await resolveCheckoutDeliveryServiceId(body?.deliveryServiceId);
       const powerIds = catalogRows.map((row) => row.lensProductPowerId!);
       const powerProducts = await prisma.lensProductPower.findMany({

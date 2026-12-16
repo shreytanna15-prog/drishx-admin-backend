@@ -1,6 +1,6 @@
 # PHASE-B — Cart + retail checkout cutover
 
-**Status:** Planned  
+**Status:** Done (code) — `lensId` nullable; LIVE reject unified; staging §B/§C pending Gate 3  
 **Depends on:** PHASE-A  
 **Repos:** `drishx-admin-backend`, `drishx-web-app`, `drishx-mobile-app`  
 **Read:** [00-CONTEXT.md](./00-CONTEXT.md), [00-PRESERVE-BEHAVIOURS.md](./00-PRESERVE-BEHAVIOURS.md), [DEV-FEEDBACK-LOOP.md](./DEV-FEEDBACK-LOOP.md)

@@ -50,6 +50,7 @@ import {
 import { orderTotalFromPairPrice } from "@/app/lib/lens-pricing";
 import { AdminCreateOrderCustomerPicker } from "@/components/admin-create-order-customer-picker";
 import { AdminCreateOrderFreezeBubble } from "@/components/admin-create-order-freeze-bubble";
+import { AdminCreateOrderShopBrowse } from "@/components/admin-create-order-shop-browse";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AdminSelect } from "@/components/admin-select";
@@ -543,7 +544,7 @@ export function AdminCreateOrderPanel() {
               <div
                 key={tab.id}
                 className={cn(
-                  "flex max-w-[14rem] items-center gap-1 rounded-xl pr-1",
+                  "flex max-w-56 items-center gap-1 rounded-xl pr-1",
                   isActive
                     ? "bg-(--brand-primary)/15"
                     : "hover:bg-(--brand-primary)/5"
@@ -639,8 +640,8 @@ export function AdminCreateOrderPanel() {
               Catalog shop
             </h2>
             <p className="mt-1 text-sm text-(--brand-text-muted)">
-              Search powers, set qty, add to this tab&apos;s cart, then place a
-              batch via catalog checkout (LIVE default; NON_LIVE admin-only).
+              Browse storefront like the customer shop, add powers to this
+              tab&apos;s cart, then place (LIVE default; NON_LIVE admin-only).
             </p>
           </div>
 
@@ -662,66 +663,18 @@ export function AdminCreateOrderPanel() {
             </select>
           </label>
 
-          <Input
-            value={lensSearch}
-            onChange={(e) => setLensSearch(e.target.value)}
-            placeholder="Search SKU, name, power… (2+ chars)"
-            className="h-11 rounded-xl"
+          <AdminCreateOrderShopBrowse
+            onPickPower={(power, quantity) => {
+              setPickPower(power);
+              setPickQty(quantity);
+              setSession((s) =>
+                patchTab(s, activeTab.id, (tab) =>
+                  mergeCartLine(tab, power, quantity)
+                )
+              );
+              setPickPower(null);
+            }}
           />
-          {lensSearchUi.loading ? (
-            <p className="flex items-center gap-2 text-sm text-(--brand-text-muted)">
-              <Loader2 className="size-4 animate-spin" /> Searching…
-            </p>
-          ) : null}
-
-          <ul className="max-h-64 space-y-2 overflow-y-auto">
-            {lensSearchUi.hits.map((power) => (
-              <li key={power.id}>
-                <button
-                  type="button"
-                  onClick={() => setPickPower(power)}
-                  className={cn(
-                    "w-full rounded-xl border px-3 py-2 text-left text-sm transition",
-                    pickPower?.id === power.id
-                      ? "border-(--brand-primary) bg-(--brand-primary)/10"
-                      : "border-(--brand-card-border) hover:bg-(--brand-primary)/5"
-                  )}
-                >
-                  <div className="font-semibold text-(--brand-text)">
-                    {powerLabel(power)}
-                  </div>
-                  <div className="text-xs text-(--brand-text-muted)">
-                    {formatMoney(power.price)} / pair · {power.available}{" "}
-                    available
-                  </div>
-                </button>
-              </li>
-            ))}
-          </ul>
-
-          {pickPower ? (
-            <div className="flex flex-wrap items-end gap-3 rounded-xl border border-(--brand-card-border) p-3">
-              <label className="text-sm font-semibold text-(--brand-label)">
-                Qty
-                <Input
-                  type="number"
-                  min={1}
-                  className="mt-1 h-10 w-24 rounded-xl"
-                  value={pickQty}
-                  onChange={(e) =>
-                    setPickQty(Math.max(1, Math.round(Number(e.target.value) || 1)))
-                  }
-                />
-              </label>
-              <Button
-                type="button"
-                className="h-10 rounded-xl bg-(--brand-primary) font-bold"
-                onClick={handleAddToCart}
-              >
-                Add to cart
-              </Button>
-            </div>
-          ) : null}
 
           <DeliverySelect
             value={activeTab.deliveryServiceId}
@@ -748,22 +701,69 @@ export function AdminCreateOrderPanel() {
           <div className="border-t border-(--brand-card-border) pt-4">
             <button
               type="button"
-              className="text-xs font-bold uppercase tracking-wide text-(--brand-primary)"
+              className="text-xs font-bold uppercase tracking-wide text-(--brand-text-muted)"
               onClick={() => setShowQuickPower((v) => !v)}
             >
-              {showQuickPower ? "Hide" : "Show"} quick power (single line)
+              {showQuickPower ? "Hide" : "Show"} quick power search (escape hatch)
             </button>
             {showQuickPower ? (
               <div className="mt-3 space-y-3 rounded-xl border border-dashed border-(--brand-card-border) p-3">
                 <p className="text-xs text-(--brand-text-muted)">
-                  Escape hatch: place one catalog line without using the cart.
+                  Secondary: search by SKU/power name, or place a single line
+                  without browsing the shop.
                 </p>
                 <Input
                   value={lensSearch}
                   onChange={(e) => setLensSearch(e.target.value)}
-                  placeholder="Search then pick below"
+                  placeholder="Search SKU, name, power… (2+ chars)"
                   className="h-10 rounded-xl"
                 />
+                {lensSearchUi.loading ? (
+                  <p className="flex items-center gap-2 text-sm text-(--brand-text-muted)">
+                    <Loader2 className="size-4 animate-spin" /> Searching…
+                  </p>
+                ) : null}
+                <ul className="max-h-40 space-y-1 overflow-y-auto">
+                  {lensSearchUi.hits.map((power) => (
+                    <li key={power.id}>
+                      <button
+                        type="button"
+                        onClick={() => setPickPower(power)}
+                        className={cn(
+                          "w-full rounded-lg border px-2 py-1.5 text-left text-xs",
+                          pickPower?.id === power.id
+                            ? "border-(--brand-primary) bg-(--brand-primary)/10"
+                            : "border-(--brand-card-border)"
+                        )}
+                      >
+                        {powerLabel(power)}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                {pickPower ? (
+                  <div className="flex flex-wrap items-end gap-2">
+                    <Input
+                      type="number"
+                      min={1}
+                      className="h-9 w-20 rounded-xl"
+                      value={pickQty}
+                      onChange={(e) =>
+                        setPickQty(
+                          Math.max(1, Math.round(Number(e.target.value) || 1))
+                        )
+                      }
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-9 rounded-xl"
+                      onClick={handleAddToCart}
+                    >
+                      Add to cart
+                    </Button>
+                  </div>
+                ) : null}
                 <select
                   className="block h-10 w-full rounded-xl border border-(--brand-input-border) bg-(--brand-card) px-3 text-sm"
                   value={quickPower?.id ?? ""}
@@ -772,7 +772,7 @@ export function AdminCreateOrderPanel() {
                     setQuickPower(hit ?? null);
                   }}
                 >
-                  <option value="">Select hit…</option>
+                  <option value="">Or place single line…</option>
                   {lensHits.map((h) => (
                     <option key={h.id} value={h.id}>
                       {powerLabel(h)}

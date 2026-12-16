@@ -3,7 +3,8 @@
 **Audience:** Engineers + QA  
 **Rule:** Do not call cutover “done” until these pass on staging.  
 **100% definition:** [GO-CRITERIA.md](./GO-CRITERIA.md) + closed set [CODE-PATH-INVENTORY.md](./CODE-PATH-INVENTORY.md).  
-**Finance:** Money formula / pair pricing / GST redesign are **out**. Still verify today’s **hooks** still fire (credit block, loyalty reverse, void unpaid invoice, invoice create).
+**Finance:** Money formula / pair pricing / GST redesign are **out**. Still verify today’s **hooks** still fire (credit block, loyalty reverse, void unpaid invoice, invoice create).  
+**Current Gate 3 run sheet:** [STAGING-ACCEPTANCE-RUN-2026-12-16.md](./STAGING-ACCEPTANCE-RUN-2026-12-16.md) (interactive boxes pending human QA).
 
 Companion: [00-PRESERVE-BEHAVIOURS.md](./00-PRESERVE-BEHAVIOURS.md)
 
