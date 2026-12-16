@@ -1,5 +1,7 @@
 # Finance & GST — deferred for client
 
+**Finance V1 program (Vyapar admin, negotiated discounts, party history):** see [`docs/finance/`](./finance/) — **implement after** [`docs/product-grouping/`](./product-grouping/).
+
 These items from the Finance PDF are **intentionally not built** in this delivery. Architecture leaves room to add them later without rewriting invoicing.
 
 | Item | Why deferred | When to revisit |
