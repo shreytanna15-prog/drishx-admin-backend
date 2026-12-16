@@ -1,370 +1,715 @@
-# Product SKU grouping — developer plan
+# Product SKU grouping — developer plan (full build guide)
 
 **Read first:** [context.md](./context.md) (locked SoT, non-goals, glossary)  
-**Status:** Planned  
-**Repos:** `drishx-admin-backend`, `drishx-web-app`, `drishx-mobile-app`
+**Status:** Planned — implement against this doc  
+**Repos:** `drishx-admin-backend`, `drishx-web-app`, `drishx-mobile-app`  
+**Finance:** [../finance/](../finance/) **after** this program’s staging acceptance  
+
+This file is the **implementation SoT**: schema, APIs, business logic, UI wireframes (markdown), codebase DNA, tests, acceptance. If code disagrees with [context.md](./context.md) §3, **amend context in the same PR**.
 
 ---
 
-## 0. Outcome
+## 0. Outcome (one sentence)
 
-Ship **manual `ProductSkuGroup`** so SV (and optional KT) multi-SKU same-price products sell through **one grouped power picker** on:
-
-- Web customer PDP  
-- Mobile customer PDP  
-- Admin create-order shop flow  
-
-…while **storefront browse**, **wholesale**, and **stock ops** stay ungrouped and visually unchanged.
-
-Cart/place remain catalog-native: **`lensProductPowerId`**.
-
----
-
-## 1. Sequencing
+Ship **manual `ProductSkuGroup`** so a product like **Dreamz 1.60 BR** with ranges **`+4`, `+3/+1`, `+2/+2`** sells as **one product card** with **one SPH/CYL picker** (union of ranges), while stock/orders stay on **`lensProductPowerId`**, and storefront browse / wholesale / stock ops stay ungrouped.
 
 ```text
-P0  Schema + admin CRUD + activate validation + matrix preview API
-P1  Resolve API (cell → leaf) + feature flag
-P2  Web PDP grouped picker
-P3  Mobile PDP grouped picker (same contract; keep restored chrome)
-P4  Admin create-order shop path uses same picker
-P5  Order/invoice display: optional group label
-P6  Acceptance on staging (SV sample + optional KT) + flag runbook
+ONE PRODUCT CARD — select multiple ranges
+Dreamz 1.60 BR +4, +3/+1, +2/+2
+  members: +4  |  +3/+1  |  +2/+2
+  → one ProductSkuGroup, one sellingPrice, one PDP picker
 ```
 
-Do not ship shop picker without activate overlap checks.  
-Do not change Level 1–3 storefront UI in P2–P3.
+---
+
+## 1. Codebase DNA (must match — do not invent a new design system)
+
+### 1.1 Admin (`drishx-admin-backend`)
+
+| Rule | Do |
+|------|-----|
+| Chrome | `AdminPage` from `components/admin-shell.tsx`; route under `app/(admin)/` |
+| Loading | `DetailSkeleton` / `TableSkeleton` — no bare `"Loading…"` for page body |
+| Fetch | `adminFetch` + `app/lib/admin-*.ts` (or extend `admin-lens-catalog.ts`) |
+| Tokens | `text-(--brand-text)`, `border-(--brand-card-border)`, `bg-(--brand-card)`, `bg-(--brand-primary)`, `rounded-xl` / `rounded-2xl` |
+| Inputs | `Input` + `h-10 rounded-xl border-(--brand-input-border)` pattern from product detail |
+| Errors | Red banner: `rounded-md border border-red-300 bg-red-50 …` (same as products-catalog detail) |
+| Icons | `lucide-react` only |
+| Tables | `AdminTable` / shadcn `Table` already used on product detail |
+| Matrix DNA | Reuse concepts from `components/catalog/catalog-matrix-panel.tsx` + `app/lib/catalog/catalog-matrix.ts` for preview grid (SPH×CYL cells, stub columns) — **read-only colored coverage** for groups, not stock edit |
+
+**Home for group UI:**  
+`app/(admin)/inventory/products-catalog/[id]/page.tsx` — new **“SKU group”** section below variants / beside matrix. **Not** Storefront Catalog.
+
+### 1.2 Web shop (`drishx-web-app`)
+
+| Today (ungrouped / flag off) | Grouped (flag on + active group) |
+|------------------------------|----------------------------------|
+| `StorefrontProductBuyScreen` — filter + **paginated power list** (`PowerList`) | Same header/chrome; **replace list** with **grouped SPH/CYL picker** |
+| Tokens: `var(--brand-*)`, `rounded-2xl`, primary selected border | Same |
+| Add to cart → `lensProductPowerId` via existing cart helpers | Same — resolve leaf then add |
+
+**Picker DNA to reuse:** `components/shop/lens-product-detail-screen.tsx` — `PrescriptionWheelPicker`, SPH/CYL grid chrome (`rounded-2xl border border-[var(--brand-card-border)]`), eye chips if needed. Prefer extracting a shared `GroupedPowerPicker` used by catalog buy screen rather than forking wholesale UI.
+
+**Do not:** change `shop-products-screen` Level 1–3 browse, cards, or restored mobile chrome.
+
+### 1.3 Mobile (`drishx-mobile-app`)
+
+| Today | Grouped |
+|-------|---------|
+| `app/shop/storefront-product.tsx` — power search + list | Same shell; swap list for grouped picker |
+| Brand via `useBrandColors` / `useThemedStyles` | Same |
+| Expo Router params `productId`, `cardId`, `category` | Unchanged |
+
+Match web contract 1:1 (same picker DTO). Keep restored shop presentation.
+
+### 1.4 Admin create order
+
+`components/admin-create-order-shop-browse.tsx` — steps `family → cards → products → powers`.  
+When product has active group + flag: **powers step** uses the same grouped picker (admin tokens `text-(--brand-*)`), not the flat power list. Tabs / freeze bubble / cart unchanged.
+
+### 1.5 What not to touch
+
+- Wholesale matrices  
+- Stock power-wise / check / adjust / PO receive  
+- `StorefrontCard` schema / Level 2 filters  
+- Finance negotiated discounts ([../finance/](../finance/))
 
 ---
 
-## 2. Data model (proposed)
+## 2. Sequencing
 
-### 2.1 Tables
+```text
+P0  Prisma + lib (cell index, activate, snap) + admin APIs + admin UI section + preview
+P1  Feature flag + storefront/admin picker API + resolve endpoint
+P2  Web: GroupedPowerPicker on StorefrontProductBuyScreen
+P3  Mobile: same picker on storefront-product
+P4  Admin create-order shop powers step
+P5  Place snapshot: productSkuGroupId + label (order display)
+P6  Staging acceptance (Dreamz golden) + flag runbook
+```
 
-**`ProductSkuGroup`**
-
-| Field | Notes |
-|-------|--------|
-| `id` | cuid |
-| `productId` | FK → `LensProduct`, required |
-| `name` | Optional admin label (defaults to product display name) |
-| `isActive` | Shop uses group only when true **and** flag on |
-| `primaryVariantId` | FK → member variant; used for default price/label hints |
-| `createdAt` / `updatedAt` | |
-
-Constraints:
-
-- At most **one** group row per `productId` in V1 (simplifies PDP: product either has a group or not).  
-  - If product lead later wants multiple groups per product, revisit; V1 locked to one.  
-- `primaryVariantId` must be a member.
-
-**`ProductSkuGroupMember`**
-
-| Field | Notes |
-|-------|--------|
-| `id` | cuid |
-| `groupId` | FK → `ProductSkuGroup` ON DELETE CASCADE |
-| `variantId` | FK → `LensProductVariant` ON DELETE RESTRICT |
-| `sortOrder` | Ascending; authorship / tie-break display only (not overlap resolution — overlaps block activate) |
-
-Constraints:
-
-- `variantId` **unique** globally (SKU in at most one group).  
-- Variant’s `productId` must equal group’s `productId` (enforce in API).  
-- Prefer unique `(groupId, sortOrder)` or compact on reorder.
-
-### 2.2 Optional denormalized display on order (P5)
-
-- `Order.productSkuGroupId` nullable FK — set when place resolved via active group.  
-- Do **not** use for stock. Safe to null on historical rows.
-
-Alternatively resolve label at read time from power → variant → group membership; FK is nicer for stable bills if membership later changes. **Prefer storing group id + snapshot label at place** if bills must not drift when ops edits groups later.
-
-**Recommendation:** on place, snapshot:
-
-- `productSkuGroupId` (nullable)  
-- `productSkuGroupLabel` (string, optional) — human name at place time  
-
-### 2.3 What we do not add
-
-- No group-level stock qty  
-- No group-level sellingPrice master (prices stay on variants; activate requires equality)  
-- No changes to `StorefrontCard` schema for grouping  
+**Gate:** Do not enable shop flag until activate overlap + price equality tests are green.  
+**Finance code:** after P6.
 
 ---
 
-## 3. Feature flag
+## 3. Database changes (exact)
 
-Env (and/or `AppSetting`):
+### 3.1 New models (Prisma)
 
-- `PRODUCT_SKU_GROUPING=1` (default off until staging green)  
+Add to `prisma/schema.prisma` (near `LensProduct` / `LensProductVariant`):
 
-Behavior:
+```prisma
+model ProductSkuGroup {
+  id                String   @id @default(cuid())
+  productId         String   @unique
+  product           LensProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+  name              String?
+  /// Customer-facing list price for the sell card. Required to activate.
+  sellingPrice      Decimal  @db.Decimal(12, 2)
+  isActive          Boolean  @default(false)
+  primaryVariantId  String?
+  primaryVariant    LensProductVariant? @relation("ProductSkuGroupPrimary", fields: [primaryVariantId], references: [id], onDelete: SetNull)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  members           ProductSkuGroupMember[]
 
-| Flag | Group row | Shop / admin create picker |
-|------|-----------|------------------------------|
-| 0 | Ignored | Legacy per-variant UI |
-| 1 | inactive / missing | Legacy per-variant UI |
+  @@index([isActive])
+}
+
+model ProductSkuGroupMember {
+  id        String   @id @default(cuid())
+  groupId   String
+  group     ProductSkuGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  variantId String   @unique
+  variant   LensProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+
+  @@unique([groupId, sortOrder])
+  @@index([groupId])
+}
+```
+
+Also wire reverse relations on:
+
+- `LensProduct` → `skuGroup ProductSkuGroup?`  
+- `LensProductVariant` → `skuGroupMember ProductSkuGroupMember?` + `primaryForGroups ProductSkuGroup[] @relation("ProductSkuGroupPrimary")`
+
+### 3.2 Order display snapshot (P5)
+
+On `Order` (nullable — historical rows stay null):
+
+```prisma
+  productSkuGroupId    String?
+  productSkuGroupLabel String?
+  // optional FK if you want referential integrity:
+  // productSkuGroup ProductSkuGroup? @relation(..., onDelete: SetNull)
+```
+
+**Prefer snapshot label at place** so bills do not drift when ops renames/deletes groups later. FK optional; label string is required for stable bills.
+
+### 3.3 Migration rules
+
+| Do | Do not |
+|----|--------|
+| `npx prisma migrate dev` with descriptive name e.g. `product_sku_group` | Drop variants / powers |
+| Default `isActive=false` | Backfill all products into groups |
+| `ON DELETE CASCADE` group→members; `RESTRICT` member→variant | Cascade-delete variants when group deleted |
+| Decimal(12,2) for `sellingPrice` like variants | Float for money |
+
+### 3.4 Env / settings
+
+- `PRODUCT_SKU_GROUPING=0|1` (default **0**)  
+- Optional mirror in `AppSetting` if other flags live there — follow existing flag pattern in-repo.
+
+---
+
+## 4. Business logic (backend)
+
+### 4.1 File map (create)
+
+| File | Responsibility |
+|------|----------------|
+| `app/lib/catalog/product-sku-group-cell-index.ts` | Build `axis\|sph\|cyl → { variantId, lensProductPowerId? }` from members |
+| `app/lib/catalog/product-sku-group-activate.ts` | `assertGroupActivatable` — all failure modes |
+| `app/lib/catalog/product-sku-group-snap.ts` | Pure `onSphChange` / legality helpers (shareable to clients via copy or small package) |
+| `app/lib/catalog/product-sku-group-picker.ts` | DTO builder for shop/admin picker |
+| `app/lib/catalog/product-sku-group-crud.ts` | Upsert members, reorder, set primary, delete |
+| Tests co-located `*.test.ts` | Fixtures: Dreamz bands, collision, unequal price |
+
+Follow existing catalog lib style (`place-catalog-order.ts`, `catalog-matrix.ts`). Auth: admin routes use same session/permission gates as `/api/admin/catalog/products/*`.
+
+### 4.2 Grid / cell index algorithm
+
+```text
+STEP = 0.25  // match LensProductPower / catalog matrix
+
+for each member variant (active):
+  for sph in [sphMin .. sphMax] step STEP:      // inclusive both ends — document & test
+    for cyl in [cylMin .. cylMax] step STEP:
+      key = `${axis ?? "NA"}|${sph.toFixed(2)}|${cyl.toFixed(2)}`
+      if key already claimed by another member → collision
+      else map[key] = { variantId, lensProductPowerId: existing leaf or null }
+
+Inclusive bounds: if two members both emit the same 0.25 cell → collision (A2).
+Do not auto-trim ranges at runtime.
+```
+
+Leaf resolve: prefer existing `LensProductPower`; if missing, use **same ensure/upsert** path catalog place already uses (do not invent a second leaf identity).
+
+### 4.3 Activate validation (`assertGroupActivatable`)
+
+Fail (structured error list) when:
+
+1. Members &lt; 2  
+2. Any member `productId` ≠ group `productId`  
+3. Any member `!isActive`  
+4. `group.sellingPrice` missing / ≤ 0  
+5. Any member `sellingPrice` ≠ `group.sellingPrice` (Decimal compare)  
+6. Cell collision (two members, same key)  
+7. Half-grouped: an `isActive` shop-sellable variant on product is not a member (unless product lead documents inactive outsiders)  
+8. `primaryVariantId` not in members  
+
+On success: set `isActive=true`.
+
+### 4.4 CYL snap (shared)
+
+```text
+onSphChange(sph, currentCyl, legalForSph: Set<cyl>):
+  if currentCyl ∈ legalForSph → keep
+  else if legalForSph non-empty → max |cyl| among legal (sign per existing shop convention)
+  else → 0
+```
+
+Never change product/SKU silently (B1 / B4).
+
+### 4.5 Price band rule
+
+- Same sell price → eligible for one group (Dreamz three ranges).  
+- Higher power / higher price → **other SKU**, not in this group (A4c).  
+- `purchasePrice` may differ across members (A5) — no group purchase field.
+
+### 4.6 Feature flag behavior
+
+| Flag | Group row | Sell picker |
+|------|-----------|-------------|
+| 0 | Ignored | Legacy power list |
+| 1 | inactive / missing | Legacy power list |
 | 1 | active + valid | Grouped picker |
 
-Admin **CRUD** can work with flag off (ops prepares groups); sell path respects flag.
+Admin CRUD works with flag **off** (ops prepares Dreamz before go-live).
 
 ---
 
-## 4. Domain services (pure + DB)
+## 5. API contracts
 
-### 4.1 Cell index
+Auth: same as neighboring catalog admin / storefront routes (session cookie / JWT — **copy, don’t invent**).
 
-Build from members:
+### 5.1 Admin — get / upsert
 
-```text
-key = `${axis ?? "NA"}|${sph}|${cyl}`  // and ADD/eye if ever needed
-value = { variantId, lensProductPowerId? }
-```
-
-Use existing catalog grid step (0.25) consistent with `LensProductPower` / range masters.
-
-If leaves are lazy-created elsewhere, resolve path may:
-
-1. Prefer existing `LensProductPower` row  
-2. Or call existing ensure/upsert leaf helpers used by stock (same as order place expectations)
-
-**Do not invent a second leaf identity.**
-
-### 4.2 Activate validation (`assertGroupActivatable`)
-
-Fail activate when:
-
-1. Fewer than 2 members (group of 1 is pointless — optional warn; product lead: **require ≥ 2**).  
-2. Any member `productId` mismatch.  
-3. Any member inactive while group active (either exclude or block — **block**).  
-4. **Selling prices differ** among members (Decimal compare).  
-5. **Cell collision:** two members claim same axis/SPH/CYL.  
-6. **Coverage rule (V1):** every `isActive` variant on the product that is shop-sellable is a member, **or** each non-member is marked not-for-sale via existing `isActive=false` (document in admin UI). Half-grouped active products → **block**.  
-7. Primary not in members.
-
-Return structured errors for admin UI (list colliding keys + variant skuCodes).
-
-### 4.3 Picker model API
-
-`GET` (auth as needed) e.g. `/api/.../products/:productId/sku-group/picker`
-
-Response sketch:
+`GET /api/admin/catalog/products/:productId/sku-group`
 
 ```json
 {
-  "groupingEnabled": true,
+  "group": null
+}
+```
+
+or
+
+```json
+{
   "group": {
-    "id": "...",
-    "productId": "...",
-    "label": "...",
-    "primaryVariantId": "...",
+    "id": "…",
+    "productId": "…",
+    "name": "Dreamz 1.60 BR +4, +3/+1, +2/+2",
     "sellingPrice": 170.0,
-    "axes": [90, 180],
-    "sphMin": 0,
-    "sphMax": 4,
-    "cylMin": 0,
-    "cylMax": 2,
+    "isActive": false,
+    "primaryVariantId": "…",
     "members": [
-      { "variantId": "...", "skuCode": "...", "name": "...", "axis": null, "sphMin": 0, "sphMax": 3, "cylMin": 0, "cylMax": 1 }
+      {
+        "id": "…",
+        "variantId": "…",
+        "skuCode": "…",
+        "name": "… +2/+2",
+        "sortOrder": 0,
+        "sellingPrice": 170.0,
+        "purchasePrice": 120.0,
+        "sphMin": 0, "sphMax": 2, "cylMin": 0, "cylMax": 2,
+        "axis": null, "isActive": true
+      }
     ]
-  },
-  "legalCells": [
-    { "axis": null, "sph": 2.25, "cyl": 1.25, "variantId": "...", "lensProductPowerId": "..." }
+  }
+}
+```
+
+`PUT /api/admin/catalog/products/:productId/sku-group`
+
+```json
+{
+  "name": "Dreamz 1.60 BR +4, +3/+1, +2/+2",
+  "sellingPrice": 170,
+  "primaryVariantId": "…",
+  "memberVariantIds": ["v2x2", "v3x1", "v4"]
+}
+```
+
+- Creates group if missing (one per product).  
+- Replaces membership set; assigns `sortOrder` 0..n-1 from array order.  
+- If currently `isActive`, re-run activate assert; on fail → keep previous members **or** deactivate — **prefer: reject PUT with errors** (no silent corrupt active group).
+
+### 5.2 Activate / deactivate / delete
+
+- `POST .../sku-group/activate` → validate + `isActive=true`  
+- `POST .../sku-group/deactivate` → `isActive=false`  
+- `DELETE .../sku-group` → delete group + members only  
+
+Error body example:
+
+```json
+{
+  "error": "GROUP_NOT_ACTIVATABLE",
+  "messages": [
+    "Selling price mismatch: SKU DREAMZ-3X1 has 180.00, group has 170.00",
+    "Collision at SPH 2.00 / CYL 1.00 between DREAMZ-2X2 and DREAMZ-3X1"
+  ],
+  "collisions": [{ "sph": 2, "cyl": 1, "skuCodes": ["…", "…"] }]
+}
+```
+
+### 5.3 Preview matrix
+
+`GET /api/admin/catalog/products/:productId/sku-group/preview`
+
+```json
+{
+  "sphValues": [0, 0.25, …, 4],
+  "cylValues": [0, 0.25, …, 2],
+  "legend": [
+    { "variantId": "…", "skuCode": "…+2/+2", "color": "#FDE68A" },
+    { "variantId": "…", "skuCode": "…+3/+1", "color": "#FDBA74" },
+    { "variantId": "…", "skuCode": "…+4", "color": "#93C5FD" }
+  ],
+  "cells": [
+    { "sph": 1.5, "cyl": 1.25, "variantId": "…", "status": "ok" },
+    { "sph": 2.0, "cyl": 1.0, "variantId": null, "status": "collision", "skuCodes": ["a","b"] },
+    { "sph": 3.5, "cyl": 0.5, "variantId": null, "status": "empty" }
   ]
 }
 ```
 
-Clients may also receive a compact structure:
+Colors: fixed palette in lib (3–6 distinct); collision = red tint. Match Excel mental model (Dreamz colored regions).
 
-- `allowedCylBySph` / `allowedSphByCyl` maps for disable logic without shipping millions of cells when denser — **prefer generating maps server-side from the same cell index**.
+### 5.4 Shop / create-order picker
 
-### 4.4 Resolve selection
+`GET /api/storefront/products/:productId/power-picker`  
+(or extend existing storefront product detail — **prefer one dedicated picker route** used by web, mobile, admin)
 
-`POST .../resolve` or client uses `legalCells` only:
+Query: none required; auth as storefront/admin create already does.
 
-Input: `{ productId, axis?, sph, cyl }`  
-Output: `{ lensProductPowerId, variantId, groupId }` or 409 if illegal.
-
-Shop must not trust client-supplied variant id without re-check against index.
-
-### 4.5 CYL snap helper (shared TS)
-
-Pure function used by web/mobile/admin:
-
-```text
-onSphChange(sph, currentCyl, legalSet) -> nextCyl
-  if (sph, currentCyl) legal -> currentCyl
-  else if any cyl legal for sph -> max |cyl| among legal (sign convention per catalog: usually negative or absolute — match existing shop picker)
-  else -> 0
+```json
+{
+  "groupingEnabled": true,
+  "mode": "grouped",
+  "group": {
+    "id": "…",
+    "productId": "…",
+    "label": "Dreamz 1.60 BR",
+    "primaryVariantId": "…",
+    "sellingPrice": 170.0,
+    "axes": [],
+    "sphMin": 0,
+    "sphMax": 4,
+    "cylMin": 0,
+    "cylMax": 2,
+    "members": [ /* compact bounds for debug */ ]
+  },
+  "allowedCylBySph": {
+    "0.00": [0, 0.25, …, 2],
+    "2.25": [0, 0.25, …, 1],
+    "3.25": [0],
+    "4.00": [0]
+  },
+  "resolveTable": [
+    { "sph": 2.25, "cyl": 1.0, "variantId": "…", "lensProductPowerId": "…" }
+  ]
+}
 ```
 
-Keep sign/step consistent with current storefront PDP (do not invent a new power UX language).
+When flag off or no active group:
+
+```json
+{ "groupingEnabled": false, "mode": "legacy_list" }
+```
+
+Client then keeps today’s `useGetCatalogPowers` list UI.
+
+### 5.5 Resolve (server)
+
+`POST /api/catalog/powers/resolve-selection`
+
+```json
+{ "productId": "…", "sph": 2.25, "cyl": 1.0, "axis": null }
+```
+
+→ `{ "lensProductPowerId", "variantId", "groupId", "sellingPrice", "available" }` or **409** illegal.
+
+Shop must re-resolve on add (do not trust only client table) when cheap.
+
+### 5.6 Place / cart
+
+- Cart/place still send **`lensProductPowerId`** (orders cutover unchanged for stock).  
+- Optional body fields: `productSkuGroupId` — server verifies membership; snapshots `productSkuGroupLabel`.  
+- Price for new lines: still from variant/group list rules already used by place — **do not** invent finance negotiation here.
 
 ---
 
-## 5. Admin UI (Products & catalog)
+## 6. Admin UI — how it should look
 
-Location: **product detail** (same place ranges/SKUs are managed) — not Storefront Catalog.
+### 6.1 Placement
 
-### Capabilities
+On **Product parent detail** (`/inventory/products-catalog/[id]`):
 
-1. Create group (if none) for this product.  
-2. Add/remove members from this product’s variants.  
-3. Drag/reorder `sortOrder`; set primary.  
-4. **Preview matrix** — colored legal cells; red highlight on collisions.  
-5. Activate / deactivate (activate runs validation).  
-6. Delete group → members become normal SKUs again; **no** cascade delete of variants.  
-7. Copy-friendly error text for Naman (skuCodes + colliding SPH/CYL).
+```text
+┌ AdminPage: {product.name} ─────────────────────────────┐
+│ ← Back to products                                      │
+│ [attributes / coating]                                  │
+│                                                         │
+│ ▼ Variants (existing table: sku, range, sell, buy…)     │
+│                                                         │
+│ ▼ SKU group (NEW) ───────────────────────────────────  │
+│   … see wireframe below …                               │
+│                                                         │
+│ ▼ Stock matrix (existing CatalogMatrixPanel)            │
+└─────────────────────────────────────────────────────────┘
+```
 
-### Out of admin V1
+### 6.2 Wireframe — inactive / drafting
 
-- Bulk CSV group import (nice-to-have later)  
-- Editing range bounds inside the group UI (still edit variant/range on existing product flows)  
+```text
+┌ SKU group ──────────────────────────────────────────────┐
+│ Title: SKU group                                        │
+│ Hint: Merge same-price ranges into one shop card.       │
+│       Golden: Dreamz 1.60 BR +4, +3/+1, +2/+2           │
+│                                                         │
+│ Name  [ Dreamz 1.60 BR +4, +3/+1, +2/+2            ]    │
+│ Sell  [ 170.00 ] ₹ / pair   (group sellingPrice)        │
+│                                                         │
+│ Members                                                 │
+│  ☑  … +2/+2   sell 170.00   buy 120.00   [Primary]     │
+│  ☑  … +3/+1   sell 170.00   buy 120.00                 │
+│  ☑  … +4      sell 170.00   buy 118.00                 │
+│  ☐  … other band sell 220.00  (leave unchecked)         │
+│                                                         │
+│ [ Save group ]   [ Preview matrix ]                     │
+│                                                         │
+│ Status: Inactive · Flag PRODUCT_SKU_GROUPING=0|1        │
+│ [ Activate ]  (disabled until ≥2 members + validation)  │
+│ [ Delete group ]                                        │
+└─────────────────────────────────────────────────────────┘
+```
 
-Related meeting item **delete power range** stays a **product/range** feature (separate ticket); deleting a range that is a group member should either RESTRICT or auto-remove member + force group inactive — **prefer: block range delete while member of an active group**, with clear message.
+UI DNA:
+
+- Section title: `text-sm font-bold` / uppercase muted like existing catalog sections  
+- Checkboxes + `SkuChip` for sku codes  
+- Money: `formatMoney` like existing page  
+- Primary: radio or “Set primary” button on one row  
+- Buttons: `Button` `rounded-xl`; primary activate uses `bg-(--brand-primary)`  
+
+### 6.3 Wireframe — preview matrix
+
+```text
+┌ Preview — legal cells by member ────────────────────────┐
+│ Legend:  ■ +2/+2   ■ +3/+1   ■ +4   ■ collision         │
+│                                                         │
+│        CYL→  0   0.25  0.50 …  1.00 …  2.00             │
+│  SPH↓                                                   │
+│  0.00    ■    ■     ■        ■        ■                 │
+│  …                                                      │
+│  2.25    ■    ■     ■        ░(empty for high cyl)      │
+│  3.25    ■(cyl0 only)                                   │
+│  4.00    ■(cyl0)                                        │
+│                                                         │
+│ Collisions: (none) | list SPH/CYL + skuCodes            │
+└─────────────────────────────────────────────────────────┘
+```
+
+Implement with a slim read-only grid (can fork display-only mode from `CatalogMatrixPanel` or a new `SkuGroupPreviewMatrix`). Horizontal scroll OK for wide CYL.
+
+### 6.4 Wireframe — activate errors
+
+```text
+┌ Cannot activate ────────────────────────────────────────┐
+│ • Selling price mismatch: …+3/+1 has 180, group 170     │
+│ • Collision at SPH 2.00 / CYL 1.00 between A and B      │
+│ Fix membership or prices, then try again.               │
+└─────────────────────────────────────────────────────────┘
+```
+
+Use existing `errorBannerClass` on product detail page.
+
+### 6.5 Active state
+
+```text
+Status badge: Active (green/neutral Badge)
+[ Deactivate ]  [ Preview ]  [ Save ] (save may reject if would break active rules)
+Shop: when flag=1, PDP uses grouped picker.
+```
+
+### 6.6 Empty state (no group yet)
+
+```text
+No SKU group on this product.
+[ Create SKU group ]
+→ creates draft with sellingPrice = primary variant sell or 0; user fills members.
+```
 
 ---
 
-## 6. Client UX (web + mobile + admin create)
+## 7. Web shop UI — how it should look
 
-### 6.1 Unchanged
+### 7.1 Unchanged browse
 
-- Storefront Levels 1–3 layout/chrome  
-- Mobile restored shop presentation  
-- Cart chrome, checkout, LIVE rules from orders cutover  
+Family → card → product grid (`shop-products-screen` + `StorefrontProductCard`) — **no group chrome on cards**. One Dreamz card already = one `LensProduct`.
 
-### 6.2 PDP when grouping active
+### 7.2 PDP — flag off / no group (keep today)
 
-1. Load product + picker payload.  
-2. If `groupingEnabled` → render **one** power picker driven by legal set.  
-3. Axis chips/select if `axes.length > 1`.  
-4. SPH control → updates allowed CYL; apply snap helper.  
-5. Add to cart with resolved `lensProductPowerId` (+ qty, eye/ADD if applicable).  
-6. Show single selling price from group (members equal).  
+```text
+← Back
+┌ Header: product name, coating, family ─┐
+└────────────────────────────────────────┘
+[ Filter powers… ] [ Apply ]
+┌ Power tile ┐ ┌ Power tile ┐
+│ SPH/CYL    │ │ …          │
+│ ₹ price    │ │            │
+└────────────┘ └────────────┘
+┌ Selected: …  qty  [ Add to cart ] ─┐
+└────────────────────────────────────┘
+```
 
-### 6.3 Admin create order
+### 7.3 PDP — grouped mode (Dreamz)
 
-Reuse the **same** picker component pattern (or shared package API types) inside the admin shop-browse detail step already used for catalog create. Tabs / freeze bubble unchanged.
+```text
+← Back
+┌ Header: Dreamz 1.60 BR, coating, family ─────────────┐
+│ ₹170.00 / pair   (from group.sellingPrice)             │
+│ One card · powers across +2/+2, +3/+1, +4              │
+└────────────────────────────────────────────────────────┘
 
-### 6.4 Wholesale
+(optional) Axis:  (only if axes.length > 1)
+  [ 90 ] [ 180 ]
 
-No grouped picker. Existing per-SKU matrix.
+┌ Prescription ──────────────────────────────────────────┐
+│  SPH          CYL                                      │
+│  (wheel)      (wheel — options filtered by SPH)        │
+│                                                        │
+│  Hint: Higher SPH may reduce available CYL.            │
+│  Illegal CYL not in wheel / disabled.                  │
+└────────────────────────────────────────────────────────┘
+
+Availability: 12 available   (for resolved leaf)
+Qty (pairs) [ 1 ]
+[ Add to cart ]   → resolve → lensProductPowerId → cart
+```
+
+DNA:
+
+- Header card: same as `StorefrontProductBuyScreen` header (`rounded-2xl border … bg-[var(--brand-card)]`)  
+- Wheels: reuse `PrescriptionWheelPicker` from `lens-product-detail-screen.tsx`  
+- On SPH change: run snap helper; update CYL options from `allowedCylBySph`  
+- Do **not** show three range tabs  
+- Do **not** show raw member skuCodes as primary UI (B13)
+
+### 7.4 Illegal / empty
+
+```text
+Selected SPH has no CYL → show muted “No powers in this band” + disable Add
+Resolve 409 → toast/alert with server message
+```
 
 ---
 
-## 7. API surface (sketch)
+## 8. Mobile UI — how it should look
 
-| Method | Path | Purpose |
-|--------|------|---------|
-| GET | `/api/admin/catalog/products/:id/sku-group` | Get group + members |
-| PUT | `/api/admin/catalog/products/:id/sku-group` | Upsert members/order/primary/name |
-| POST | `/api/admin/catalog/products/:id/sku-group/activate` | Validate + `isActive=true` |
-| POST | `/api/admin/catalog/products/:id/sku-group/deactivate` | `isActive=false` |
-| DELETE | `/api/admin/catalog/products/:id/sku-group` | Delete group row only |
-| GET | `/api/admin/catalog/products/:id/sku-group/preview` | Matrix + collisions |
-| GET | `/api/storefront/products/:id/power-picker` or catalog equivalent | Flag-aware picker DTO for web/mobile |
-| POST | `/api/catalog/powers/resolve-selection` | Optional server resolve |
+Same information architecture as web §7.3 inside `storefront-product.tsx`:
 
-Exact path prefixes should match existing admin/catalog/storefront conventions in-repo (follow neighboring routes; do not invent a fourth auth style).
+```text
+[ bleed / back ]
+Product title + coating + ₹ group price
+Axis chips (if any)
+SPH / CYL controls (RN: reuse existing stepper patterns or port wheel)
+Qty + Add to cart
+```
 
----
-
-## 8. Place / cart integration
-
-1. Client already sends `lensProductPowerId` after resolve.  
-2. Server place path **unchanged** for stock math.  
-3. Optionally accept `productSkuGroupId` and verify it matches the power’s variant membership; snapshot label.  
-4. Reject if client sends a power whose variant is in an **active** group but selection was somehow outside legal set (defense in depth) — only if cheap to check.
+- Styles: `useThemedStyles` + brand colors — no new palette  
+- Loading: existing `ActivityIndicator` patterns  
+- Errors: `appAlert` as today  
 
 ---
 
-## 9. Testing
+## 9. Admin create-order UI
+
+In `admin-create-order-shop-browse.tsx` powers step:
+
+**Before (legacy):** filter + list of powers.  
+**Grouped:**
+
+```text
+Dreamz 1.60 BR
+₹170.00 / pair
+[SPH control] [CYL control]
+Available: n
+Qty [ 1 ]  [ Add to cart ]
+```
+
+Tokens: `border-(--brand-card-border)`, selected `border-(--brand-primary)`, `rounded-xl`.  
+On add: call same resolve → `onPickPower(power, qty)` with resolved `AdminCatalogPowerHit`.
+
+---
+
+## 10. Frontend implementation notes
+
+### 10.1 Shared types
+
+Prefer a small shared type module (duplicate OK if monorepo not shared):
+
+```ts
+type GroupedPickerDto = {
+  groupingEnabled: boolean;
+  mode: "grouped" | "legacy_list";
+  group?: { id; label; sellingPrice; axes; … };
+  allowedCylBySph: Record<string, number[]>;
+  // optional compact resolveTable
+};
+```
+
+### 10.2 Web components (suggested)
+
+| Component | Repo |
+|-----------|------|
+| `GroupedPowerPicker` | `drishx-web-app/components/shop/grouped-power-picker.tsx` |
+| Wire into | `storefront-product-buy-screen.tsx` |
+| Hook | `useGroupedPowerPicker(productId)` → fetch picker DTO |
+
+### 10.3 Mobile
+
+| Component | Repo |
+|-----------|------|
+| `GroupedPowerPicker` | `components/grouped-power-picker.tsx` or inline in storefront-product |
+| Same DTO | `lib/modules/...` fetch |
+
+### 10.4 Admin
+
+| Component | Repo |
+|-----------|------|
+| `ProductSkuGroupSection` | `components/catalog/product-sku-group-section.tsx` |
+| `SkuGroupPreviewMatrix` | `components/catalog/sku-group-preview-matrix.tsx` |
+| Mount in | `products-catalog/[id]/page.tsx` |
+| API client | extend `app/lib/admin-lens-catalog.ts` |
+
+### 10.5 React / performance DNA
+
+- Follow repo React Compiler guidance — no unnecessary `useMemo`/`useCallback` unless already the file’s style  
+- Prefer `useApiQuery`-style modules where the repo already uses them (`drishx-client-api` skill)  
+- Admin: match existing `useEffect` + `adminFetch` on product detail if that’s the local pattern  
+
+---
+
+## 11. Place / cart / display (P5)
+
+1. After resolve, cart line identity = `lensProductPowerId` (unchanged).  
+2. On place, if active group covers that power’s variant: set `productSkuGroupId` + `productSkuGroupLabel` snapshot.  
+3. Admin order detail / invoice line: show snapshot label when present (e.g. “Dreamz 1.60 BR · SPH 2.25 CYL 1.00”).  
+4. Stock UIs: still raw SKU / leaf — no group merge of qty.
+
+---
+
+## 12. Testing
 
 ### Unit
 
-- Cell index builder  
-- Collision detection  
-- Price equality check  
-- CYL snap helper  
-- Activate assert (happy + each failure mode)  
+- Cell index: Dreamz `+2/+2`, `+3/+1`, `+4` — unique map + CYL max by SPH  
+- Collision rectangles  
+- Price equality / group.sellingPrice  
+- Snap helper  
+- Activate each failure mode  
 
 ### Integration / staging
 
-- SV product with three members: scroll bands match Naman Excel mental model  
-- Activate blocked on overlap and on unequal price  
-- Delete group restores per-variant UI; stock qty untouched  
-- Web + mobile + admin create add-to-cart → correct leaf reserved  
-- Flag off → legacy picker even if group active  
+- Admin create Dreamz group → preview colors → activate  
+- Flag on: web + mobile + admin create add-to-cart → correct leaf reserved  
+- Flag off: legacy list even if group active  
+- Delete group: variants remain; picker falls back  
 
 ---
 
-## 10. Acceptance checklist (staging)
+## 13. Acceptance checklist (staging)
 
-- [ ] Admin creates group of ≥2 SKUs on one SV product; preview colors look right  
-- [ ] Activate fails on collision / unequal price / half-grouped product  
-- [ ] Flag on: web PDP grouped picker; illegal CYL disabled; snap works  
-- [ ] Flag on: mobile same behavior; browse chrome unchanged  
-- [ ] Admin create order: same picker; place LIVE catalog order  
-- [ ] Cart/order line stock leaf matches selected SPH/CYL  
-- [ ] Bill/order display shows group-aware label when snapshotted  
-- [ ] Wholesale path still ungrouped  
-- [ ] Stock matrix / power-wise still show raw SKUs  
-- [ ] Delete group: no variant/leaf deletion; picker falls back  
+- [ ] Admin creates **Dreamz 1.60 BR** group: members `+4`, `+3/+1`, `+2/+2`; group `sellingPrice` set; preview colors look right  
+- [ ] Activate fails on collision / unequal price / half-grouped / missing group price  
+- [ ] Flag on: **one** product card; web grouped picker; illegal CYL disabled; snap works  
+- [ ] Flag on: mobile same; browse chrome unchanged  
+- [ ] Admin create order: same picker; LIVE catalog place  
+- [ ] Cart/order stock leaf matches selected SPH/CYL  
+- [ ] Bill/order shows group-aware label when snapshotted  
+- [ ] Wholesale still ungrouped  
+- [ ] Stock matrix / power-wise still raw SKUs  
+- [ ] Delete group: no variant/leaf deletion  
 - [ ] Flag off: legacy picker  
-- [ ] Spot-check **§15** golden edges: `+3×1` / `+2×2` / `+4` band shrink; no silent remap; leaf shortage; group delete with open cart; price change forces deactivate  
+- [ ] §15 edges spot-checked  
 
 ---
 
-## 11. Rollout
+## 14. Rollout
 
-1. Migrate schema; deploy admin CRUD (flag off).  
-2. Naman builds 1–2 SV golden groups (+ optional hardcode KT).  
-3. Enable flag on staging; run §10.  
-4. Enable production flag after sign-off.  
-5. Expand groups gradually; no big-bang auto-group.
-
----
-
-## 12. File / ownership map (expected)
-
-| Area | Likely home |
-|------|-------------|
-| Prisma models | `prisma/schema.prisma` + migration |
-| Activate / cell index | `app/lib/catalog/product-sku-group-*.ts` |
-| Admin APIs | `app/api/admin/catalog/...` |
-| Shop picker API | existing storefront/catalog product detail routes |
-| Admin product UI | products detail under Inventory |
-| Web PDP | `drishx-web-app` storefront/product buy screen |
-| Mobile PDP | `drishx-mobile-app` `storefront-product` (keep chrome) |
-| Admin create | `admin-create-order-shop-browse` detail step |
-
-Adjust to real paths during implementation; update this section if they differ.
-
----
-
-## 13. Open points (resolved for V1 — do not bikeshed)
-
-| Topic | V1 call |
-|-------|---------|
-| Multiple groups per product | **No** — one group max |
-| Overlap at runtime | **Impossible if active** — blocked at activate |
-| Cross-product group | **No** |
-| Storefront card = group | **No** |
-| Member grain | **`LensProductVariant`** |
-
-Anything else → amend [context.md](./context.md) §3 in the same PR as the code change (same feedback discipline as orders docs).
-
----
-
-## 14. Definition of done
-
-- [context.md](./context.md) decisions implemented  
-- P0–P5 landed behind flag  
-- §10 staging checklist green for at least one SV golden product on web + mobile + admin create  
-- §15 edge cases covered by tests and/or staging spot-checks (at least authoring collisions, band snap, shortage, lifecycle)  
-- No storefront browse regression  
-- Finance / supplier auto-map / WhatsApp **not** sneak into this PR series  
+1. Migrate + deploy admin CRUD (flag **0**).  
+2. Naman builds Dreamz golden (+ optional second).  
+3. Flag **1** on staging → §13.  
+4. Production flag after sign-off.  
+5. Expand groups gradually — no auto-group.
 
 ---
 
@@ -379,8 +724,10 @@ Earlier sections implied some of these; this list is the **closed set** for V1. 
 | A1 | Two members both cover same SPH/CYL(/axis) cell | **Block activate**; preview paints collision; list both `skuCode`s |
 | A2 | Adjacent ranges meet on a shared boundary (e.g. both include `2.00`) | Treat as collision unless one bound is exclusive by catalog convention — **document grid inclusivity** and fail activate if both emit the same 0.25 cell |
 | A3 | Ops authors full overlapping rectangles instead of “smallest + deltas” | Activate fails on A1; do **not** auto-trim at runtime |
-| A4 | Selling prices differ across members | **Block activate** |
-| A5 | Purchase prices differ, selling equal | **Allowed** in V1 (stock/finance cost stays per variant) |
+| A4 | Selling prices differ across members, or ≠ `group.sellingPrice` | **Block activate** |
+| A4b | Group `sellingPrice` unset / zero on activate | **Block activate** |
+| A4c | Two power bands, different list prices (“price increases with power”) | Keep as **separate SKUs**; only same-price bands may share a group |
+| A5 | Purchase prices differ, selling equal | **Allowed** in V1 (stock/finance cost stays per variant; no group purchase field) |
 | A6 | Only one member | **Block activate** (require ≥ 2) |
 | A7 | Half-grouped product (active variants left outside group) | **Block activate** unless outsiders `isActive=false` |
 | A8 | Primary not in members / primary cleared | **Block activate** / reject save |
@@ -393,7 +740,7 @@ Earlier sections implied some of these; this list is the **closed set** for V1. 
 | A15 | Change selling price on one member while group active | **Block price save** or auto-deactivate group — prefer **block** with message “deactivate group first” |
 | A16 | Delete power range / variant that is a member of **active** group | **Block** delete; message to deactivate/remove member first |
 | A17 | Delete group | Members remain; leaves/qty untouched; open PDPs fall back on next fetch |
-| A18 | Plus-power tiling (`+3×1`, `+2×2`, `+4`) and minus-power tiling (`−6×2` plus rare extra SPH tail) | Same engine; golden fixtures for **both** signs in unit tests |
+| A18 | Plus-power tiling (**Dreamz** `+2/+2`, `+3/+1`, `+4`) and minus-power tiling (`−6×2` plus rare extra SPH tail) | Same engine; golden fixtures for **both** signs in unit tests |
 | A19 | Spherical-only tail (no CYL / CYL forced 0) | Cells only at cyl=0 (or catalog plano convention); picker locks CYL to 0 in that SPH band |
 | A20 | KT axis cards grouped by mistake when they should stay separate | Allowed only if activate validation passes; **no** special auto-merge of 90/180/45/135 |
 
@@ -465,8 +812,46 @@ Earlier sections implied some of these; this list is the **closed set** for V1. 
 
 ### Golden fixtures (minimum unit tests)
 
-1. **SV+:** members approximating `+2×2`, `+3×1`, `+4` spherical-only — assert CYL max by SPH band and unique cell→variant map.  
+1. **SV+ Dreamz:** members `+2/+2`, `+3/+1`, `+4` (spherical-only) under one group — assert one picker, CYL max by SPH band, unique cell→variant map. Label fixture: `Dreamz 1.60 BR +4, +3/+1, +2/+2`.  
 2. **Collision:** two full rectangles overlapping → activate error lists keys.  
 3. **Snap:** SPH move from 1.75@1.25 → 2.25 → CYL becomes 1.00 (or max legal), not SKU switch.  
 4. **Shortage:** resolve leaf with qty 0 LIVE → place error; sibling leaf with qty ignored.  
 5. **Lifecycle:** active group → detach member → cannot stay active / deactivate path.  
+6. **Same-price Darkolite-style:** two members (plus band + minus band) equal `group.sellingPrice` → activate OK; change one member price → block while active.  
+7. **Unequal price bands:** yellow vs orange list prices → activate fails (A4 / A4c).  
+8. **Preview colors:** each member paints distinct cells; no shared cell without collision error.  
+
+---
+
+## 16. Dependency for finance
+
+Finance V1 (Vyapar admin billing, negotiated line discounts, customer billing history) **starts after** this program’s staging acceptance (§13) for at least one same-price multi-range product (Dreamz golden).
+
+Full finance build guide (same depth as this doc): [../finance/developer-plan.md](../finance/developer-plan.md) · SoT [../finance/context.md](../finance/context.md).
+
+---
+
+## 17. Definition of done
+
+- [context.md](./context.md) decisions implemented  
+- P0–P5 landed behind flag  
+- §13 staging checklist green for Dreamz on web + mobile + admin create  
+- §15 edge cases covered by tests and/or staging spot-checks  
+- No storefront browse regression  
+- Finance / supplier auto-map / WhatsApp **not** in this PR series  
+
+---
+
+## 18. Open points (resolved for V1 — do not bikeshed)
+
+| Topic | V1 call |
+|-------|---------|
+| Multiple groups per product | **No** — one group max |
+| Overlap at runtime | **Impossible if active** — blocked at activate |
+| Cross-product group | **No** |
+| Storefront card = group | **No** |
+| Member grain | **`LensProductVariant`** |
+| Group `sellingPrice` | **Yes** — required on activate |
+| PDP when grouped | SPH/CYL wheels (DNA from `lens-product-detail-screen`), not multi-tabs |
+
+Anything else → amend [context.md](./context.md) §3 in the same PR as the code change.

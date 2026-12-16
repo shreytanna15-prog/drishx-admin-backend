@@ -2,7 +2,7 @@
 
 **Audience:** Engineers + AI agents starting a session on this program  
 **Repos:** `drishx-admin-backend`, `drishx-web-app`, `drishx-mobile-app`  
-**Companion plan:** [developer-plan.md](./developer-plan.md)  
+**Companion plan:** [developer-plan.md](./developer-plan.md) — **full build guide** (DB, APIs, business logic, admin/web/mobile UI wireframes, codebase DNA, tests, §15 edges)  
 **Source intent:** Client meeting Dec 10, 2026 (manual SKU grouping / multi-range one sell card)  
 **Not this folder:** Client brochure / marketing “client plan”
 
@@ -12,17 +12,60 @@
 
 Optical wholesale catalogs often price **several power ranges as one sellable item** (same purchase/sell price, one customer-facing card), while the system correctly stores them as **separate SKUs** (`LensProductVariant` = power range × optional axis × optional addition).
 
-Classic single-vision example (same price):
+### Client Excel reality (authoring)
 
-| Supplier / ops shorthand | Meaning in matrix terms |
-|--------------------------|-------------------------|
-| `+3×1` | SPH up to +3, CYL up to 1.00 (full rectangle for that band) |
-| `+2×2` | SPH up to +2, CYL up to 2.00 |
-| `+4` (spherical only) | SPH up to +4, CYL effectively 0 beyond the prior bands |
+Ops sheets look like one parent product with **multiple power-band SKUs**. Labels often embed the band:
+
+| Example label (ops cell) | Role |
+|--------------------------|------|
+| `Darkolite PG BR HMC Blue +3 Sph, +2 Cyl` | One SKU covering a plus SPH/CYL band |
+| `Darkolite PG BR HMC Blue -6/-2` | Another SKU under the **same** parent, different (often minus) band |
+
+**Price often rises with stronger / wider power.** Those bands stay **separate SKUs** with their own `sellingPrice` / `purchasePrice`. They are **not** one group unless ops intentionally sells them as one card.
+
+**When two (or more) bands share the same customer selling price**, ops merges them into **one sell card** — that is `ProductSkuGroup`. Different sell prices → different groups or ungrouped SKUs (never force-merge unequal sell prices).
+
+Matrix sheets (e.g. Dreamz-style SPH×CYL grids) paint **colored regions** for “where each SKU exists.” Admin **preview matrix** must mirror that: one color per member SKU over its legal cells; empty/uncolored = illegal (disabled on PDP). Collisions = two members claiming the same cell → block activate.
+
+### Golden meeting example (V1 must behave like this)
+
+**ONE PRODUCT CARD — select across multiple ranges**
+
+| Ops / meeting label | Members (3 SKUs, same sell price) |
+|---------------------|-----------------------------------|
+| `Dreamz 1.60 BR +4, +3/+1, +2/+2` | `+4` · `+3/+1` · `+2/+2` |
+
+Meaning:
+
+- Customer / admin create sees **one** Dreamz 1.60 BR card (not three).  
+- Under the hood: **three** `LensProductVariant` ranges, manually attached to one `ProductSkuGroup`.  
+- User picks SPH/CYL over the **union**; illegal cells disabled (Excel color = where that range exists).  
+- Typical tiling (smallest / deltas — authoring mental model):
+
+| Member shorthand | Matrix meaning (illustrative) |
+|------------------|-------------------------------|
+| `+2/+2` | SPH up to +2, CYL up to 2.00 (base rectangle) |
+| `+3/+1` | Extends SPH toward +3; CYL up to 1.00 in that band (not a second full overlap) |
+| `+4` | Spherical-only tail (CYL forced 0) out toward +4 |
+
+Same pattern as classic `+2×2` / `+3×1` / `+4` notes — **Dreamz naming is the client SoT string** for acceptance and fixtures.
 
 Customers must **not** search three different cards. They open **one product**, scroll SPH/CYL, and illegal combinations are **disabled / snapped** — never silently remapped to another product.
 
 **Stock and orders stay leaf-true:** every cart/order line still resolves to one `LensProductPower` (`lensProductPowerId`). Grouping is a **sell UX + bill label** layer, not a new stock identity.
+
+### Group sell price (separate field)
+
+Each member variant keeps its own `sellingPrice` and `purchasePrice` (catalog SoT for cost and for ungrouped sell).
+
+Additionally, **`ProductSkuGroup.sellingPrice`** is a **dedicated customer-facing list price** for the grouped sell card:
+
+- Set / shown on the group (PDP + admin create picker show this one number).  
+- Activate requires every member’s `sellingPrice` **equals** the group field (and equals each other).  
+- Changing a member’s sell price while the group is active is blocked (deactivate first).  
+- `purchasePrice` stays **per variant only** — no group purchase field; cost can differ across members (A5).
+
+Negotiated per-bill discounts (admin lowers a line on one invoice) are **finance**, not this field. See [../finance/context.md](../finance/context.md) — **implement finance after grouping**.
 
 ---
 
@@ -89,26 +132,40 @@ Related reading (do not rewrite as part of this program unless a cross-link is n
 
 24. Add-to-cart / place still writes **`lensProductPowerId`** of the resolved leaf.  
 25. Persist **group id** (and optional primary label) for **bill/order display** only — not stock SoT.  
-26. Groups are **same-price** merges (Excel “merge row” analogy). Unequal selling prices among members → block activate (or warn + block) in V1.
+26. Groups are **same selling-price** merges (Excel “merge row” / same-color price band analogy).  
+27. **`ProductSkuGroup.sellingPrice`** is required for an active group; all members’ `sellingPrice` must match it. Unequal member sell prices → **block activate**.  
+28. Power bands with **higher** list prices stay **out** of that group (separate SKU / later separate group) — “price increases with power” is modeled as **different SKUs**, not one group with a price ladder.  
+29. Admin matrix preview colors = **member coverage** (Excel color cells); not a second price axis.
 
 ### Listing / search / filters
 
-27. **Do not** change storefront Level 1–3 design or restored mobile chrome for this program.  
-28. Search stays product/storefront as today; opening the **product** shows the grouped picker when active.  
-29. Storefront filters unchanged; grouping does not drive Level 2 card filters.
+30. **Do not** change storefront Level 1–3 design or restored mobile chrome for this program.  
+31. Search stays product/storefront as today; opening the **product** shows the grouped picker when active.  
+32. Storefront filters unchanged; grouping does not drive Level 2 card filters.
 
 ---
 
 ## 4. Explicit non-goals (V1)
 
 - Auto-grouping / supplier-token “smart merge”  
-- Finance redesign, client price history, invoice discount engine (separate program; V1 billing discounts elsewhere)  
+- Finance redesign, client price history, invoice discount engine — **[../finance/](../finance/)**; **ship after this grouping program**  
+- One group that contains multiple different sell prices / “price ladder inside one picker”  
 - WhatsApp / LLM ordering  
 - Landing page work  
 - Changing `StorefrontCard` IA or redoing shop browse UI  
 - Wholesale grouped matrices  
 - Deleting or merging historical stock rows when a group is deleted  
 - Backfilling all catalog into groups  
+
+## 4b. Sequencing vs finance
+
+```text
+1. Product SKU grouping (this folder) — same-price multi-range sell card + matrix colors
+2. Finance V1 (docs/finance) — Vyapar-inspired admin billing, negotiated line discounts,
+   customer billing history — uses group label + group/list sellingPrice as the starting list
+```
+
+Do **not** build negotiated billing or party ledgers UX assuming ungrouped multi-card PDPs if Naman’s golden catalog is group-first. Finance may start as docs-only in parallel; **implementation order is grouping → finance**.
 
 ---
 
@@ -131,9 +188,13 @@ At **runtime**, the picker does **not** need to invent supplier nomenclature. It
 
 Client is a **trader**: supplier bills may collapse several of *our* SKUs into one supplier line. That mapping is **supplier alias / finance**, not this group’s job. This group is **client-facing sell selection**.
 
-### Same price ≠ same stock
+### Same sell price ≠ same stock
 
-Same selling price across members does **not** merge on-hand qty. Each leaf keeps its own quantity; reservation uses the chosen leaf.
+Same `sellingPrice` (and matching `ProductSkuGroup.sellingPrice`) across members does **not** merge on-hand qty. Each leaf keeps its own quantity; reservation uses the chosen leaf.
+
+### Price increases with power
+
+If band A is ₹X and band B is ₹Y (Y > X), they are **two SKUs**. Group only the bands that share ₹X (or only those that share ₹Y). Never put A and B in one active group.
 
 ---
 
@@ -143,21 +204,23 @@ Same selling price across members does **not** merge on-hand qty. Each leaf keep
 |------|----------------|
 | **SKU** | `LensProductVariant` |
 | **Leaf / power** | `LensProductPower` (exact SPH/CYL under a variant) |
-| **Group** | `ProductSkuGroup` — ordered set of SKUs under one `LensProduct` |
+| **Group** | `ProductSkuGroup` — ordered set of SKUs under one `LensProduct` that share one sell price |
+| **Group selling price** | `ProductSkuGroup.sellingPrice` — customer list price for the sell card |
 | **Grouped picker** | Single SPH/CYL(/axis) UI over union of member cells |
+| **Matrix color region** | Excel / preview paint for which member owns which SPH×CYL cells |
 | **Storefront card** | Merchandising filter card — **orthogonal** to grouping |
 
 ---
 
 ## 7. Success picture (what “done” feels like)
 
-Naman activates a group on an SV product with `+3×1`, `+2×2`, and `+4` SKUs. On web, mobile, and admin create-order:
+Naman activates **`Dreamz 1.60 BR +4, +3/+1, +2/+2`** as one group (three members, one `sellingPrice`). On web, mobile, and admin create-order:
 
-- User opens **one** product.  
-- Scrolls SPH past +2 → CYL options shrink (e.g. max 1.00); past +3 → CYL locks to 0.  
-- Invalid cells cannot proceed.  
-- Cart line shows human product name; stock moves on the **correct** leaf.  
-- Invoice/order display can show group-aware label; inventory screens still show raw SKUs.
+- User opens **one** Dreamz 1.60 BR product card.  
+- Scrolls SPH past +2 → CYL options shrink (e.g. max 1.00 for `+3/+1` band); into `+4` band → CYL locks to 0.  
+- Invalid cells cannot proceed (no silent remap to another range).  
+- Cart line shows human product / group label; stock moves on the **correct** leaf.  
+- Invoice/order display can show group-aware label; inventory screens still show raw SKUs (`+4`, `+3/+1`, `+2/+2`).
 
 ---
 
@@ -179,5 +242,6 @@ Before proposing schema or UI:
 3. Confirm cart/place still ends at `lensProductPowerId`.  
 4. Prefer admin matrix preview + activate validation over clever runtime overlap heuristics.  
 5. Implement web + mobile + admin create picker together for the same API contract.  
+6. Follow plan **§1 Codebase DNA** and UI wireframes **§6–§9** (AdminPage tokens, `PrescriptionWheelPicker` DNA, no new design system).  
 
-Then follow [developer-plan.md](./developer-plan.md).
+Then implement in order **P0→P6** from [developer-plan.md](./developer-plan.md).
