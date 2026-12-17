@@ -81,16 +81,41 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const onHandByLens = await batchGetLensOnHand(
-      rows.map((row) => ({ lensType: row.lensType, lensId: row.lensId }))
+    // Catalog-native lines keep lensId null; only legacy leaves hit lens on-hand.
+    const legacyRefs = rows.flatMap((row) =>
+      row.lensId ? [{ lensType: row.lensType, lensId: row.lensId }] : []
+    );
+    const onHandByLens = await batchGetLensOnHand(legacyRefs);
+
+    const powerIds = [
+      ...new Set(
+        rows.flatMap((row) =>
+          row.lensProductPowerId ? [row.lensProductPowerId] : []
+        )
+      ),
+    ];
+    const powerRows =
+      powerIds.length > 0
+        ? await prisma.lensProductPower.findMany({
+            where: { id: { in: powerIds } },
+            select: { id: true, quantity: true, blockedQty: true },
+          })
+        : [];
+    const onHandByPower = new Map(
+      powerRows.map((p) => [
+        p.id,
+        Math.max(0, Number(p.quantity) - Number(p.blockedQty)),
+      ])
     );
 
-    const items = rows.map((row) =>
-      mapReservationToCartItem(
-        row,
-        onHandByLens.get(lensOnHandKey(row.lensType, row.lensId)) ?? 0
-      )
-    );
+    const items = rows.map((row) => {
+      const onHand = row.lensProductPowerId
+        ? (onHandByPower.get(row.lensProductPowerId) ?? 0)
+        : row.lensId
+          ? (onHandByLens.get(lensOnHandKey(row.lensType, row.lensId)) ?? 0)
+          : 0;
+      return mapReservationToCartItem(row, onHand);
+    });
     return NextResponse.json({
       items,
       reservationTtlMs: CART_LINE_TTL_MS,
@@ -248,8 +273,17 @@ export async function POST(req: NextRequest) {
     });
 
     if (!powerId) {
-      const onHandByLens = await batchGetLensOnHand([{ lensType, lensId: row.lensId }]);
-      availableOnHand = onHandByLens.get(lensOnHandKey(lensType, row.lensId)) ?? 0;
+      if (!row.lensId) {
+        return NextResponse.json(
+          { error: "lensId is required for legacy cart lines." },
+          { status: 400 }
+        );
+      }
+      const onHandByLens = await batchGetLensOnHand([
+        { lensType, lensId: row.lensId },
+      ]);
+      availableOnHand =
+        onHandByLens.get(lensOnHandKey(lensType, row.lensId)) ?? 0;
     }
     const itemPayload = mapReservationToCartItem(row, availableOnHand);
     return NextResponse.json({
