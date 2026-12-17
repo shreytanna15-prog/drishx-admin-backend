@@ -139,18 +139,39 @@ export async function ensureCatalogPowerLeaf(
     );
   }
 
-  return client.lensProductPower.create({
-    data: {
-      lensProductVariantId: variantId,
-      sph: sphDec,
-      cyl: cylDec,
-      quantity: 0,
-      blockedQty: 0,
-      minStock: 0,
-      targetStock: 0,
-    },
-    include: powerLabelInclude,
-  });
+  try {
+    return await client.lensProductPower.create({
+      data: {
+        lensProductVariantId: variantId,
+        sph: sphDec,
+        cyl: cylDec,
+        quantity: 0,
+        blockedQty: 0,
+        minStock: 0,
+        targetStock: 0,
+      },
+      include: powerLabelInclude,
+    });
+  } catch (err) {
+    // Parallel shop resolve / Strict Mode can race create on the same cell.
+    if (
+      err instanceof Prisma.PrismaClientKnownRequestError &&
+      err.code === "P2002"
+    ) {
+      const raced = await client.lensProductPower.findUnique({
+        where: {
+          lensProductVariantId_sph_cyl: {
+            lensProductVariantId: variantId,
+            sph: sphDec,
+            cyl: cylDec,
+          },
+        },
+        include: powerLabelInclude,
+      });
+      if (raced) return raced;
+    }
+    throw err;
+  }
 }
 
 /**

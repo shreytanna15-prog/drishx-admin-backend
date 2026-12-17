@@ -1,12 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Loader2 } from "lucide-react";
 import {
+  fetchAdminProductPowerPicker,
+  resolveAdminPowerSelection,
   searchAdminCatalogPowers,
   formatMoney,
   type AdminCatalogPowerHit,
+  type AdminGroupedPickerDto,
 } from "@/app/lib/admin-orders";
+import { snapCylForSph } from "@/app/lib/product-sku-group-snap";
 import {
   fetchStorefrontCards,
   fetchStorefrontCardProducts,
@@ -51,9 +55,34 @@ export function AdminCreateOrderShopBrowse({ onPickPower }: Props) {
   const [powerFilter, setPowerFilter] = useState("");
   const [powerQuery, setPowerQuery] = useState("");
   const [pickPower, setPickPower] = useState<AdminCatalogPowerHit | null>(null);
+  const [picker, setPicker] = useState<AdminGroupedPickerDto | null>(null);
+  const [groupSph, setGroupSph] = useState(0);
+  const [groupCyl, setGroupCyl] = useState(0);
+  const [groupAxis, setGroupAxis] = useState<number | null>(null);
+  const [groupAvailable, setGroupAvailable] = useState<number | null>(null);
   const [qty, setQty] = useState(1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const grouped = picker?.mode === "grouped" ? picker : null;
+  const groupAllowed = useMemo(() => {
+    if (!grouped) return {} as Record<string, number[]>;
+    if (groupAxis == null) return grouped.allowedCylBySph;
+    return (
+      grouped.allowedCylBySphByAxis?.[String(groupAxis)] ??
+      grouped.allowedCylBySph
+    );
+  }, [grouped, groupAxis]);
+  const groupSphOptions = useMemo(
+    () =>
+      grouped
+        ? grouped.sphValues.filter(
+            (s) => (groupAllowed[s.toFixed(2)] ?? []).length > 0
+          )
+        : [],
+    [grouped, groupAllowed]
+  );
+  const groupCylOptions = groupAllowed[groupSph.toFixed(2)] ?? [];
 
   useEffect(() => {
     let cancelled = false;
@@ -113,7 +142,31 @@ export function AdminCreateOrderShopBrowse({ onPickPower }: Props) {
     async (p: StorefrontMembershipItem, q?: string) => {
       setLoading(true);
       setError(null);
+      setPickPower(null);
+      setPicker(null);
+      setGroupAvailable(null);
       try {
+        const pickerRes = await fetchAdminProductPowerPicker(p.productId);
+        setPicker(pickerRes);
+        if (pickerRes.mode === "grouped") {
+          const axis = pickerRes.group.axes[0] ?? null;
+          setGroupAxis(axis);
+          const map =
+            axis == null
+              ? pickerRes.allowedCylBySph
+              : pickerRes.allowedCylBySphByAxis?.[String(axis)] ??
+                pickerRes.allowedCylBySph;
+          const sphs = pickerRes.sphValues.filter(
+            (s) => (map[s.toFixed(2)] ?? []).length > 0
+          );
+          const sph = sphs[0] ?? pickerRes.sphValues[0] ?? 0;
+          const cyls = map[sph.toFixed(2)] ?? [];
+          setGroupSph(sph);
+          setGroupCyl(cyls[0] ?? 0);
+          setPowers([]);
+          setStep("powers");
+          return;
+        }
         const res = await searchAdminCatalogPowers({
           productId: p.productId,
           q: q?.trim() || undefined,
@@ -129,6 +182,27 @@ export function AdminCreateOrderShopBrowse({ onPickPower }: Props) {
     },
     []
   );
+
+  useEffect(() => {
+    if (!grouped || !product) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await resolveAdminPowerSelection({
+          productId: product.productId,
+          sph: groupSph,
+          cyl: groupCyl,
+          axis: groupAxis,
+        });
+        if (!cancelled) setGroupAvailable(res.available);
+      } catch {
+        if (!cancelled) setGroupAvailable(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [grouped, product, groupSph, groupCyl, groupAxis]);
 
   function goBack() {
     setError(null);
@@ -271,6 +345,135 @@ export function AdminCreateOrderShopBrowse({ onPickPower }: Props) {
           <div className="text-sm font-semibold text-(--brand-text)">
             {product.summary || product.baseCode}
           </div>
+
+          {grouped ? (
+            <div className="space-y-3 rounded-xl border border-(--brand-card-border) p-3">
+              <p className="text-sm font-bold text-(--brand-text)">
+                {formatMoney(grouped.group.sellingPrice)} / pair
+              </p>
+              {grouped.group.axes.length > 1 ? (
+                <div className="flex flex-wrap gap-2">
+                  {grouped.group.axes.map((a) => (
+                    <button
+                      key={a}
+                      type="button"
+                      className={cn(
+                        "rounded-xl border px-3 py-1.5 text-sm",
+                        groupAxis === a
+                          ? "border-(--brand-primary) bg-(--brand-primary)/10"
+                          : "border-(--brand-card-border)"
+                      )}
+                      onClick={() => {
+                        setGroupAxis(a);
+                        const map =
+                          grouped.allowedCylBySphByAxis?.[String(a)] ??
+                          grouped.allowedCylBySph;
+                        setGroupCyl((prev) =>
+                          snapCylForSph(prev, map[groupSph.toFixed(2)] ?? [])
+                        );
+                      }}
+                    >
+                      Axis {a}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              <label className="block text-xs font-semibold text-(--brand-label)">
+                SPH
+                <select
+                  className="mt-1 h-10 w-full rounded-xl border border-(--brand-card-border) bg-(--brand-card) px-2"
+                  value={groupSph}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    setGroupSph(next);
+                    setGroupCyl(
+                      snapCylForSph(groupCyl, groupAllowed[next.toFixed(2)] ?? [])
+                    );
+                  }}
+                >
+                  {groupSphOptions.map((s) => (
+                    <option key={s} value={s}>
+                      {s.toFixed(2)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block text-xs font-semibold text-(--brand-label)">
+                CYL
+                <select
+                  className="mt-1 h-10 w-full rounded-xl border border-(--brand-card-border) bg-(--brand-card) px-2"
+                  value={groupCyl}
+                  onChange={(e) => setGroupCyl(Number(e.target.value))}
+                >
+                  {groupCylOptions.map((c) => (
+                    <option key={c} value={c}>
+                      {c.toFixed(2)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p className="text-xs text-(--brand-text-muted)">
+                {groupAvailable != null
+                  ? `${groupAvailable} available`
+                  : "Checking availability…"}
+              </p>
+              <div className="flex flex-wrap items-end gap-3">
+                <label className="text-sm font-semibold text-(--brand-label)">
+                  Qty
+                  <Input
+                    type="number"
+                    min={1}
+                    className="mt-1 h-10 w-24 rounded-xl"
+                    value={qty}
+                    onChange={(e) =>
+                      setQty(Math.max(1, Math.round(Number(e.target.value) || 1)))
+                    }
+                  />
+                </label>
+                <Button
+                  type="button"
+                  className="h-10 rounded-xl bg-(--brand-primary) font-bold"
+                  disabled={groupAvailable == null || groupAvailable <= 0}
+                  onClick={() => {
+                    void (async () => {
+                      try {
+                        const res = await resolveAdminPowerSelection({
+                          productId: product.productId,
+                          sph: groupSph,
+                          cyl: groupCyl,
+                          axis: groupAxis,
+                        });
+                        onPickPower(
+                          {
+                            id: res.lensProductPowerId,
+                            variantId: res.variantId,
+                            skuCode: res.skuCode,
+                            name: res.name,
+                            family: product.familyName || "",
+                            base: product.baseCode || "",
+                            sph: res.sph,
+                            cyl: res.cyl,
+                            axis: res.axis,
+                            addition: null,
+                            eye: null,
+                            price: res.sellingPrice,
+                            available: res.available,
+                          },
+                          qty
+                        );
+                        setQty(1);
+                      } catch {
+                        setError("Could not resolve that power selection.");
+                      }
+                    })();
+                  }}
+                >
+                  Add to cart
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <>
           <div className="flex gap-2">
             <Input
               value={powerFilter}
@@ -347,6 +550,8 @@ export function AdminCreateOrderShopBrowse({ onPickPower }: Props) {
               </Button>
             </div>
           ) : null}
+            </>
+          )}
         </div>
       ) : null}
     </div>
