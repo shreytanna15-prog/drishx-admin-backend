@@ -68,10 +68,9 @@ export async function listShopCatalogPowers(params: {
     : sort === "sph_asc" ? [{ sph: "asc" }, { cyl: "asc" }, { id: "asc" }]
     : [{ quantity: "desc" }, { lensProductVariant: { skuCode: "asc" } }, { sph: "asc" }, { cyl: "asc" }];
 
-  // On a product buy page, only surface leaves that have on-hand units.
-  // (Customer shop is LIVE — zero-stock rows just create noise.)
+  // Customer shop is LIVE — never list zero on-hand leaves (search or PDP).
   const where: Prisma.LensProductPowerWhereInput = {
-    ...(productId ? { quantity: { gt: 0 } } : {}),
+    quantity: { gt: 0 },
     lensProductVariant: {
       isActive: true,
       product: {
@@ -148,8 +147,8 @@ export async function listShopCatalogPowers(params: {
         row.quantity - row.blockedQty - (reserved.get(row.id) ?? 0)
       ),
     }))
-    // Drop fully reserved rows on product pages so shop matches "in stock" UX.
-    .filter((row) => (productId ? row.available > 0 : true));
+    // Drop fully reserved rows so shop matches "in stock" UX everywhere.
+    .filter((row) => row.available > 0);
 
   return {
     items,
