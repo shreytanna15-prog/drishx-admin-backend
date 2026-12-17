@@ -18,6 +18,7 @@ import { resolveOrderAttribution, buildOnBehalfActivityMessage } from "@/app/lib
 import { notifyStaffOfNewOrder } from "@/app/lib/staff-notifications";
 import { logOrderActivity } from "@/app/lib/order-activity";
 import { AuditAction, AuditModule, recordAuditEvent, type AuditRequestContext } from "@/app/lib/audit";
+import { resolveOrderSkuGroupSnapshot } from "./product-sku-group-order-snapshot";
 
 const FAMILY_LENS_TYPE: Record<string, LensType> = {
   SV: LensType.SINGLE_VISION,
@@ -116,12 +117,19 @@ export async function placeCatalogOrder(input: {
       },
     });
 
+    // Wholesale stays ungrouped (V1). Retail place may snapshot an active SKU group.
+    const skuGroupSnap =
+      input.lineType === "WHOLESALE"
+        ? null
+        : await resolveOrderSkuGroupSnapshot(leaf.id, tx);
     const order = await tx.order.create({
       data: {
         orderNumber, checkoutBatchId: batchId, userId: input.customerId,
         ...assignmentCreateFields(assigneeId), ...attribution,
         lineType: input.lineType === "WHOLESALE" ? CartLineType.WHOLESALE : CartLineType.RETAIL,
         lensType, lensProductPowerId: leaf.id,
+        productSkuGroupId: skuGroupSnap?.productSkuGroupId ?? null,
+        productSkuGroupLabel: skuGroupSnap?.productSkuGroupLabel ?? null,
         quantity: input.quantity, reservedQuantity, pickedQuantity: 0,
         unitPrice: price, totalAmount: tier.totalAfterTier,
         tierCode: tier.tierCode, tierDiscountPercent: tier.tierDiscountPercent,

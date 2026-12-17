@@ -32,6 +32,9 @@ export type OrderCatalogLabelInput = {
   add?: number | null | unknown;
   eye?: string | null;
   lensProductPowerId?: string | null;
+  /** Frozen at place when power belonged to an active ProductSkuGroup. */
+  productSkuGroupId?: string | null;
+  productSkuGroupLabel?: string | null;
   lensProductPower?: OrderCatalogPowerDisplay | null;
   singleVisionLens?: OrderLegacyLensDisplay | null;
   kryptokLens?: OrderLegacyLensDisplay | null;
@@ -103,6 +106,15 @@ export function formatOrderCatalogLabel(
   order: OrderCatalogLabelInput,
   options?: { includeSku?: boolean }
 ): string {
+  const groupLabel = order.productSkuGroupLabel?.trim();
+  if (groupLabel) {
+    if (options?.includeSku) {
+      const sku = order.lensProductPower?.lensProductVariant?.skuCode?.trim();
+      if (sku) return `${groupLabel} [${sku}]`;
+    }
+    return groupLabel;
+  }
+
   const power = order.lensProductPower;
   if (order.lensProductPowerId || power) {
     const variant = power?.lensProductVariant;

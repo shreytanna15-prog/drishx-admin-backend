@@ -1080,6 +1080,58 @@ export async function searchAdminCatalogPowers(params: {
   return adminFetch(`/api/catalog/powers?${qs}`);
 }
 
+export type AdminGroupedPickerDto =
+  | { groupingEnabled: boolean; mode: "legacy_list" }
+  | {
+      groupingEnabled: true;
+      mode: "grouped";
+      group: {
+        id: string;
+        productId: string;
+        label: string;
+        sellingPrice: number;
+        axes: number[];
+      };
+      sphValues: number[];
+      allowedCylBySph: Record<string, number[]>;
+      allowedCylBySphByAxis?: Record<string, Record<string, number[]>>;
+    };
+
+export type AdminResolveSelectionResult = {
+  lensProductPowerId: string;
+  variantId: string;
+  groupId: string;
+  sellingPrice: number;
+  available: number;
+  sph: number;
+  cyl: number;
+  axis: number | null;
+  skuCode: string;
+  name: string;
+};
+
+export function fetchAdminProductPowerPicker(productId: string) {
+  return adminFetch<AdminGroupedPickerDto>(
+    `/api/storefront/products/${encodeURIComponent(productId)}/power-picker`
+  );
+}
+
+export function resolveAdminPowerSelection(body: {
+  productId: string;
+  sph: number;
+  cyl: number;
+  axis?: number | null;
+}) {
+  return adminFetch<AdminResolveSelectionResult>(
+    `/api/catalog/powers/resolve-selection`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }
+  );
+}
+
 export async function createAdminCatalogStockOrder(body: {
   userId: string;
   lensProductPowerId: string;

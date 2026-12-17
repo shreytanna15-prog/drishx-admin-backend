@@ -411,6 +411,110 @@ export function saveLensProductMatrixRulesRequest(
   );
 }
 
+export type ProductSkuGroupMember = {
+  id: string;
+  variantId: string;
+  sortOrder: number;
+  skuCode: string;
+  name: string;
+  sellingPrice: number;
+  purchasePrice: number;
+  sphMin: number;
+  sphMax: number;
+  cylMin: number;
+  cylMax: number;
+  axis: number | null;
+  isActive: boolean;
+};
+
+export type ProductSkuGroup = {
+  id: string;
+  productId: string;
+  name: string | null;
+  sellingPrice: number;
+  isActive: boolean;
+  primaryVariantId: string | null;
+  members: ProductSkuGroupMember[];
+};
+
+export type SkuGroupPreviewCell = {
+  sph: number;
+  cyl: number;
+  variantId: string | null;
+  status: "ok" | "collision" | "empty";
+  skuCodes?: string[];
+};
+
+export type SkuGroupPreview = {
+  sphValues: number[];
+  cylValues: number[];
+  legend: { variantId: string; skuCode: string; color: string }[];
+  cells: SkuGroupPreviewCell[];
+  allowedCylBySph: Record<string, number[]>;
+  collisions: Array<{
+    key: string;
+    sph: number;
+    cyl: number;
+    skuCodes: string[];
+  }>;
+};
+
+export function fetchProductSkuGroup(productId: string) {
+  return adminFetch<{ group: ProductSkuGroup | null }>(
+    `/api/admin/catalog/lens-products/${productId}/sku-group`
+  );
+}
+
+export function upsertProductSkuGroupRequest(
+  productId: string,
+  body: {
+    name?: string | null;
+    sellingPrice: number;
+    primaryVariantId?: string | null;
+    memberVariantIds: string[];
+  }
+) {
+  return adminFetch<{ group: ProductSkuGroup }>(
+    `/api/admin/catalog/lens-products/${productId}/sku-group`,
+    { method: "PUT", body: JSON.stringify(body) }
+  );
+}
+
+export function activateProductSkuGroupRequest(productId: string) {
+  return adminFetch<{ group: ProductSkuGroup }>(
+    `/api/admin/catalog/lens-products/${productId}/sku-group/activate`,
+    { method: "POST" }
+  );
+}
+
+export function deactivateProductSkuGroupRequest(productId: string) {
+  return adminFetch<{ group: ProductSkuGroup }>(
+    `/api/admin/catalog/lens-products/${productId}/sku-group/deactivate`,
+    { method: "POST" }
+  );
+}
+
+export function deleteProductSkuGroupRequest(productId: string) {
+  return adminFetch<{ ok: true }>(
+    `/api/admin/catalog/lens-products/${productId}/sku-group`,
+    { method: "DELETE" }
+  );
+}
+
+export function previewProductSkuGroupRequest(
+  productId: string,
+  memberVariantIds?: string[]
+) {
+  const sp = new URLSearchParams();
+  if (memberVariantIds?.length) {
+    sp.set("memberVariantIds", memberVariantIds.join(","));
+  }
+  const q = sp.toString();
+  return adminFetch<SkuGroupPreview>(
+    `/api/admin/catalog/lens-products/${productId}/sku-group/preview${q ? `?${q}` : ""}`
+  );
+}
+
 export { steppedRange as steppedPowerRange } from "./catalog/lens-product-range";
 export {
   formatCylSummary,

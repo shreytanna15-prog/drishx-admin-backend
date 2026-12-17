@@ -17,6 +17,10 @@ import {
   buildLensProductName,
   buildLensProductSkuCode,
 } from "./lens-product-sku";
+import {
+  assertVariantNotLockedByActiveGroup,
+} from "./product-sku-group-crud";
+import { ProductSkuGroupError } from "./product-sku-group-errors";
 
 export { steppedRange };
 export {
@@ -1656,6 +1660,30 @@ export async function updateLensProductVariant(
   });
   if (!existing) {
     throw new LensProductServiceError("Variant not found.", 404, "NOT_FOUND");
+  }
+
+  const priceChanging =
+    input.sellingPrice !== undefined &&
+    Number(existing.sellingPrice) !==
+      Number(
+        input.sellingPrice == null
+          ? 0
+          : normalizeMoney(input.sellingPrice, "sellingPrice")
+      );
+  const deactivating =
+    input.isActive !== undefined &&
+    input.isActive === false &&
+    existing.isActive === true;
+
+  if (priceChanging || deactivating) {
+    try {
+      await assertVariantNotLockedByActiveGroup(input.id, "price");
+    } catch (err) {
+      if (err instanceof ProductSkuGroupError) {
+        throw new LensProductServiceError(err.message, err.status, err.code);
+      }
+      throw err;
+    }
   }
 
   const data: Prisma.LensProductVariantUpdateInput = {};

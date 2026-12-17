@@ -840,6 +840,8 @@ Full finance build guide (same depth as this doc): [../finance/developer-plan.md
 - No storefront browse regression  
 - Finance / supplier auto-map / WhatsApp **not** in this PR series  
 
+**Ops runbook:** [runbook.md](./runbook.md) (flag, Dreamz authoring, acceptance ticks, kill switch).
+
 ---
 
 ## 18. Open points (resolved for V1 — do not bikeshed)

@@ -15,6 +15,7 @@ import {
   catalogLabelClass,
 } from "@/components/catalog/catalog-field";
 import { CatalogMatrixPanel } from "@/components/catalog/catalog-matrix-panel";
+import { ProductSkuGroupSection } from "@/components/catalog/product-sku-group-section";
 import { SkuChip } from "@/components/catalog/sku-chip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -522,6 +523,12 @@ export default function LensProductParentDetailPage() {
           </Table>
         </AdminTable>
       </section>
+
+      <ProductSkuGroupSection
+        productId={product.id}
+        productName={product.attributeSummary || product.baseCode}
+        variants={product.variants}
+      />
 
       <section className="rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-5">
         <h2 className="mb-3 text-sm font-extrabold uppercase tracking-[0.14em] text-(--brand-primary)">

@@ -244,4 +244,5 @@ Before proposing schema or UI:
 5. Implement web + mobile + admin create picker together for the same API contract.  
 6. Follow plan **§1 Codebase DNA** and UI wireframes **§6–§9** (AdminPage tokens, `PrescriptionWheelPicker` DNA, no new design system).  
 
-Then implement in order **P0→P6** from [developer-plan.md](./developer-plan.md).
+Then implement in order **P0→P6** from [developer-plan.md](./developer-plan.md).  
+Ops flag + staging ticks: [runbook.md](./runbook.md).

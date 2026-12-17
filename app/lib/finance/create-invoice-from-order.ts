@@ -55,6 +55,7 @@ function powerLabel(order: {
 
 function lensLabel(order: {
   lensType: string;
+  productSkuGroupLabel?: string | null;
   lensProductPower?: {
     lensProductVariant: { skuCode: string; name: string; product: { base: { name: string } } };
   } | null;
@@ -65,6 +66,18 @@ function lensLabel(order: {
   oriVisionLens?: { brand: string; item?: string | null } | null;
   magnusLens?: { category?: string | null; item?: string | null } | null;
 }): { description: string; productName: string | null; lensId: string | null } {
+  const groupLabel = order.productSkuGroupLabel?.trim();
+  if (groupLabel) {
+    const sku = order.lensProductPower?.lensProductVariant.skuCode?.trim();
+    return {
+      description: sku ? `${groupLabel} [${sku}]` : groupLabel,
+      productName:
+        order.lensProductPower?.lensProductVariant.product.base.name ??
+        groupLabel.split(" · ")[0] ??
+        groupLabel,
+      lensId: null,
+    };
+  }
   if (order.lensProductPower) {
     const variant = order.lensProductPower.lensProductVariant;
     return {
