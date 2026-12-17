@@ -248,7 +248,7 @@ async function prepareLegacyBatchLines(
 
   await applyWholesaleCatalogPowerIds(
     cartRow.lensType,
-    cartRow.lensId,
+    resolvedLensId,
     lines,
     wholesaleSpec?.powerIdOverrides
   );
@@ -303,7 +303,7 @@ async function prepareGroupedCartRows(
     };
   });
 
-  await applyWholesaleCatalogPowerIds(firstRow.lensType, firstRow.lensId, lines);
+  await applyWholesaleCatalogPowerIds(firstRow.lensType, resolvedLensId, lines);
   await applyLegacyLensStockToLines(
     firstRow.lensType,
     resolvedLensId,

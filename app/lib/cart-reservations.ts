@@ -120,6 +120,10 @@ export async function releaseCartReservation(
   if (reservation.reservedQuantity <= 0) {
     return;
   }
+  // Catalog-native lines keep lensId null and never hold legacy lens stock.
+  if (!reservation.lensId) {
+    return;
+  }
 
   try {
     await incrementLensStock(

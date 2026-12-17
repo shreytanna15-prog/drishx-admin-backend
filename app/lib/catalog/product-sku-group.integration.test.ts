@@ -157,7 +157,12 @@ describe("product sku group integration", { skip: !RUN }, () => {
   });
 
   it("upsert → preview → activate → picker grouped → resolve → deactivate → legacy", async () => {
-    assert.ok(productId && variantAId && variantBId);
+    assert.ok(productId);
+    assert.ok(variantAId);
+    assert.ok(variantBId);
+    const pid = productId;
+    const vA = variantAId;
+    const vB = variantBId;
 
     const {
       upsertProductSkuGroup,
@@ -173,28 +178,28 @@ describe("product sku group integration", { skip: !RUN }, () => {
     );
 
     // No group yet → legacy picker
-    const before = await getProductPowerPicker(productId);
+    const before = await getProductPowerPicker(pid);
     assert.equal(before.mode, "legacy_list");
 
     const saved = await upsertProductSkuGroup({
-      productId,
+      productId: pid,
       name: `${TAG} group`,
       sellingPrice: 170,
-      primaryVariantId: variantAId,
-      memberVariantIds: [variantAId, variantBId],
+      primaryVariantId: vA,
+      memberVariantIds: [vA, vB],
     });
     assert.equal(saved.isActive, false);
     assert.equal(saved.members.length, 2);
 
-    const preview = await previewProductSkuGroup(productId);
+    const preview = await previewProductSkuGroup(pid);
     assert.ok(preview.sphValues.length > 0);
     assert.equal(preview.collisions.length, 0);
     assert.ok(preview.cells.some((c) => c.status === "ok"));
 
-    const active = await activateProductSkuGroup(productId);
+    const active = await activateProductSkuGroup(pid);
     assert.equal(active.isActive, true);
 
-    const picker = await getProductPowerPicker(productId);
+    const picker = await getProductPowerPicker(pid);
     assert.equal(picker.mode, "grouped");
     if (picker.mode === "grouped") {
       assert.equal(picker.group.sellingPrice, 170);
@@ -203,11 +208,11 @@ describe("product sku group integration", { skip: !RUN }, () => {
     }
 
     const resolved = await resolveGroupedPowerSelection({
-      productId,
+      productId: pid,
       sph: 1,
       cyl: 1,
     });
-    assert.equal(resolved.variantId, variantAId);
+    assert.equal(resolved.variantId, vA);
     assert.ok(resolved.lensProductPowerId);
     assert.equal(resolved.sellingPrice, 170);
 
@@ -215,28 +220,28 @@ describe("product sku group integration", { skip: !RUN }, () => {
     await assert.rejects(
       () =>
         resolveGroupedPowerSelection({
-          productId,
+          productId: pid,
           sph: 1,
           cyl: 3,
         }),
       (err: Error & { code?: string }) => err.code === "ILLEGAL_SELECTION"
     );
 
-    await deactivateProductSkuGroup(productId);
-    const afterDeactivate = await getProductPowerPicker(productId);
+    await deactivateProductSkuGroup(pid);
+    const afterDeactivate = await getProductPowerPicker(pid);
     assert.equal(afterDeactivate.mode, "legacy_list");
 
-    const stillThere = await getProductSkuGroup(productId);
+    const stillThere = await getProductSkuGroup(pid);
     assert.ok(stillThere);
     assert.equal(stillThere!.isActive, false);
 
-    await deleteProductSkuGroup(productId);
-    assert.equal(await getProductSkuGroup(productId), null);
+    await deleteProductSkuGroup(pid);
+    assert.equal(await getProductSkuGroup(pid), null);
 
     // Throwaway variants still exist
     const { prisma } = await import("@/app/lib/prisma");
     const left = await prisma.lensProductVariant.count({
-      where: { id: { in: [variantAId, variantBId] } },
+      where: { id: { in: [vA, vB] } },
     });
     assert.equal(left, 2);
   });
