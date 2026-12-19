@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { AdminPage } from "@/components/admin-shell";
+import { AdminCustomerFinanceParty } from "@/components/admin-customer-finance-party";
 import { AdminSelect } from "@/components/admin-select";
 import { DetailSkeleton } from "@/components/admin-skeletons";
 import { Badge } from "@/components/ui/badge";
@@ -1061,6 +1062,8 @@ function ClientDetailContent() {
               </Link>
             </div>
           </section>
+
+          <AdminCustomerFinanceParty customerId={customer.id} />
 
           <section
             className={cn(

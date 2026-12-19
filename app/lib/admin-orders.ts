@@ -1140,11 +1140,45 @@ export async function createAdminCatalogStockOrder(body: {
   deliveryServiceId?: string;
   notes?: string;
   checkoutBatchId?: string;
+  unitPrice?: number;
+  negotiatedDiscountAmount?: number;
 }): Promise<{ order: { id: string }; needsProcurement?: boolean }> {
   return adminFetch("/api/orders/catalog", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+  });
+}
+
+export function getAdminCatalogNegotiationConfig() {
+  return adminFetch<{ negotiationEnabled: boolean }>("/api/orders/catalog");
+}
+
+export type AdminCartPriceQuote = {
+  items: Array<{
+    powerId: string;
+    listPairPrice: number;
+    pairUnitPrice: number;
+    pieceQuantity: number;
+    gross: number;
+    tierDiscountAmount: number;
+    negotiatedDiscountAmount: number;
+    taxableAmount: number;
+    gstAmount: number;
+    grandTotal: number;
+    belowCost: boolean;
+    taxIncomplete: boolean;
+  }>;
+  total: number;
+  taxIncomplete: boolean;
+};
+
+export function quoteAdminCatalogCart(input: {
+  customerId: string;
+  lines: Array<{ powerId: string; quantity: number; pairUnitPrice?: number; negotiatedDiscountAmount?: number }>;
+}) {
+  return adminFetch<AdminCartPriceQuote>("/api/orders/catalog/quote", {
+    method: "POST", body: JSON.stringify(input),
   });
 }
 

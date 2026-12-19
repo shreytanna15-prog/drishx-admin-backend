@@ -9,6 +9,9 @@ export type AdminCreateCartLine = {
   powerId: string;
   quantity: number;
   power: AdminCatalogPowerHit;
+  /** Admin-only pre-tier pair rate / extra discount drafts, scoped to this tab. */
+  pairUnitPriceInput?: string;
+  negotiatedDiscountInput?: string;
 };
 
 export type AdminCreateUiTab = {

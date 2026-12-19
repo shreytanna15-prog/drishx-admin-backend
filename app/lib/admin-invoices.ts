@@ -160,6 +160,16 @@ export function formatInvoiceMoney(value: number | string) {
   }).format(amount);
 }
 
+/** A pair with odd paise can have a half-paise per-piece snapshot. */
+export function formatInvoicePieceRate(value: number | string) {
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return "—";
+  return new Intl.NumberFormat("en-IN", {
+    style: "currency", currency: "INR",
+    minimumFractionDigits: 2, maximumFractionDigits: 4,
+  }).format(amount);
+}
+
 export function formatInvoiceDate(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "—";

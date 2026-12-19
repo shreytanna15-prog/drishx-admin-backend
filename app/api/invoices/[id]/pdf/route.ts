@@ -33,6 +33,8 @@ export async function GET(
   const company = await getCompanyFinanceSettings();
   const money = (n: unknown) =>
     `₹${Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const rateMoney = (n: unknown) =>
+    `₹${Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
 
   const linesHtml = invoice.lines
     .map(
@@ -42,7 +44,9 @@ export async function GET(
         <td>${escapeHtml(l.description)}${l.powerLabel ? `<br/><small>${escapeHtml(l.powerLabel)}</small>` : ""}</td>
         <td>${escapeHtml(l.hsnCode || "")}</td>
         <td>${Number(l.quantity)}</td>
-        <td>${money(l.unitPrice)}</td>
+        <td>${l.listUnitPrice == null ? "—" : rateMoney(l.listUnitPrice)}</td>
+        <td>${rateMoney(l.unitPrice)}</td>
+        <td>${money(l.discountAmount)}</td>
         <td>${Number(l.gstRatePercent)}%</td>
         <td>${money(l.taxableAmount)}</td>
         <td>${money(l.cgstAmount)}</td>
@@ -92,11 +96,11 @@ export async function GET(
 <table>
   <thead>
     <tr>
-      <th>#</th><th>Description</th><th>HSN</th><th>Qty</th><th>Rate</th><th>GST%</th>
+       <th>#</th><th>Description</th><th>HSN</th><th>Qty</th><th>List /pc</th><th>Unit /pc</th><th>Discount</th><th>GST%</th>
       <th>Taxable</th><th>CGST</th><th>SGST</th><th>IGST</th><th>Total</th>
     </tr>
   </thead>
-  <tbody>${linesHtml || `<tr><td colspan="11">No lines — legacy invoice ${money(invoice.amount)}</td></tr>`}</tbody>
+   <tbody>${linesHtml || `<tr><td colspan="13">No lines — legacy invoice ${money(invoice.amount)}</td></tr>`}</tbody>
 </table>
 <table class="totals">
   <tr><td>Taxable</td><td style="text-align:right">${money(invoice.taxableAmount)}</td></tr>

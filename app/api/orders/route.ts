@@ -43,6 +43,8 @@ import {
   OrderStatus,
 } from "@prisma/client";
 import { placeCatalogOrder } from "@/app/lib/catalog/place-catalog-order";
+import { AdminNegotiationError, readAdminNegotiationFields } from "@/app/lib/finance/admin-order-negotiate-feature-flags";
+import { NegotiatedPriceError } from "@/app/lib/finance/negotiate-line-math";
 import { CatalogOrderStockError } from "@/app/lib/catalog/catalog-order-stock";
 import {
   CatalogLivePolicyError,
@@ -231,6 +233,15 @@ export async function POST(req: NextRequest) {
       reservation?.lensProductPowerId ||
       "";
     if (catalogPowerId && targetCustomerId) {
+      let negotiation: ReturnType<typeof readAdminNegotiationFields>;
+      try {
+        negotiation = readAdminNegotiationFields(body, session.role);
+      } catch (error) {
+        if (error instanceof AdminNegotiationError) {
+          return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+        }
+        throw error;
+      }
       if (!quantity || quantity <= 0) {
         return NextResponse.json({ error: "A valid quantity is required." }, { status: 400 });
       }
@@ -283,6 +294,7 @@ export async function POST(req: NextRequest) {
           redeemPoints: session.role === "CUSTOMER" ? Number(redeemPoints) || null : null,
           deliveryServiceId: typeof rawDeliveryServiceId === "string" ? rawDeliveryServiceId : null,
           notes: orderNotes,
+          ...negotiation,
           request: buildAuditRequestContext(req),
         });
         if (typeof cartLineKey === "string" && cartLineKey.trim()) {
@@ -296,6 +308,9 @@ export async function POST(req: NextRequest) {
         }, { status: 201 });
       } catch (error) {
         if (error instanceof CatalogOrderStockError) {
+          return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+        }
+        if (error instanceof AdminNegotiationError || error instanceof NegotiatedPriceError) {
           return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
         }
         throw error;
