@@ -15,6 +15,17 @@ import {
   resolveCatalogLiveMode,
 } from "@/app/lib/catalog/catalog-order-live-policy";
 import { assertCatalogSelfServeAllowed } from "@/app/lib/catalog/catalog-order-feature-flags";
+import { AdminNegotiationError, isAdminOrderNegotiationEnabled, readAdminNegotiationFields } from "@/app/lib/finance/admin-order-negotiate-feature-flags";
+import { NegotiatedPriceError } from "@/app/lib/finance/negotiate-line-math";
+
+export async function GET(req: NextRequest) {
+  const auth = getSessionOrUnauthorized(req);
+  if (!auth.session) return auth.error;
+  if (auth.session.role !== "ADMIN") {
+    return NextResponse.json({ error: "Admin only." }, { status: 403 });
+  }
+  return NextResponse.json({ negotiationEnabled: isAdminOrderNegotiationEnabled() });
+}
 
 export async function POST(req: NextRequest) {
   const auth = getSessionOrUnauthorized(req);
@@ -43,6 +54,7 @@ export async function POST(req: NextRequest) {
       throw flagErr;
     }
     const body = await req.json() as Record<string, unknown>;
+    const negotiation = readAdminNegotiationFields(body, session.role);
     const powerId = typeof body.lensProductPowerId === "string" ? body.lensProductPowerId.trim() : "";
     const quantity = Number(body.quantity);
     if (!powerId || !Number.isInteger(quantity) || quantity <= 0) {
@@ -87,6 +99,7 @@ export async function POST(req: NextRequest) {
       redeemPoints: session.role === "CUSTOMER" ? Number(body.redeemPoints) || null : null,
       deliveryServiceId: typeof body.deliveryServiceId === "string" ? body.deliveryServiceId : null,
       notes: notes.notes,
+      ...negotiation,
       request: buildAuditRequestContext(req),
     });
     return NextResponse.json({
@@ -94,6 +107,9 @@ export async function POST(req: NextRequest) {
       invoice: { id: created.invoiceId }, needsProcurement: created.needsProcurement,
     }, { status: 201 });
   } catch (error) {
+    if (error instanceof AdminNegotiationError || error instanceof NegotiatedPriceError) {
+      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+    }
     if (error instanceof CatalogOrderStockError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     }

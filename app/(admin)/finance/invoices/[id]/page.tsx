@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   formatInvoiceMoney,
+  formatInvoicePieceRate,
   getAdminInvoice,
   openAdminInvoiceTaxPdf,
 } from "@/app/lib/admin-invoices";
@@ -42,7 +43,9 @@ type InvoiceDetail = {
     powerLabel: string | null;
     hsnCode: string | null;
     quantity: number | string;
+    listUnitPrice: number | string | null;
     unitPrice: number | string;
+    discountAmount: number | string;
     gstRatePercent: number | string;
     taxableAmount: number | string;
     lineTotal: number | string;
@@ -182,7 +185,10 @@ export default function InvoiceDetailPage() {
                   <th className="px-4 py-2">Item</th>
                   <th className="px-4 py-2">HSN</th>
                   <th className="px-4 py-2">Qty</th>
-                  <th className="px-4 py-2">Rate</th>
+                  <th className="px-4 py-2">List /pc</th>
+                  <th className="px-4 py-2">Unit /pc</th>
+                  <th className="px-4 py-2">Discount</th>
+                  <th className="px-4 py-2">Taxable</th>
                   <th className="px-4 py-2">GST%</th>
                   <th className="px-4 py-2">Total</th>
                 </tr>
@@ -200,7 +206,10 @@ export default function InvoiceDetailPage() {
                     </td>
                     <td className="px-4 py-2">{l.hsnCode}</td>
                     <td className="px-4 py-2">{Number(l.quantity)}</td>
-                    <td className="px-4 py-2">{formatInvoiceMoney(l.unitPrice)}</td>
+                    <td className="px-4 py-2">{l.listUnitPrice == null ? "—" : formatInvoicePieceRate(l.listUnitPrice)}</td>
+                    <td className="px-4 py-2">{formatInvoicePieceRate(l.unitPrice)}</td>
+                    <td className="px-4 py-2">{formatInvoiceMoney(l.discountAmount)}</td>
+                    <td className="px-4 py-2">{formatInvoiceMoney(l.taxableAmount)}</td>
                     <td className="px-4 py-2">{Number(l.gstRatePercent)}%</td>
                     <td className="px-4 py-2">{formatInvoiceMoney(l.lineTotal)}</td>
                   </tr>

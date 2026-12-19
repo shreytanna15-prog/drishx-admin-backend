@@ -12,6 +12,7 @@ type Db = Prisma.TransactionClient | typeof prisma;
 export type OrderSkuGroupSnapshot = {
   productSkuGroupId: string;
   productSkuGroupLabel: string;
+  listPairPrice: number;
 };
 
 function productFallbackLabel(product: {
@@ -57,6 +58,7 @@ export async function resolveOrderSkuGroupSnapshot(
                   id: true,
                   name: true,
                   isActive: true,
+                  sellingPrice: true,
                   product: {
                     select: {
                       base: { select: { name: true } },
@@ -91,6 +93,7 @@ export async function resolveOrderSkuGroupSnapshot(
 
   return {
     productSkuGroupId: group.id,
+    listPairPrice: Number(group.sellingPrice),
     productSkuGroupLabel: powers
       ? `${groupTitle} · ${powers}`
       : groupTitle,

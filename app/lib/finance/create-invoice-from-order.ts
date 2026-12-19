@@ -206,7 +206,8 @@ export async function createInvoiceFromOrder(
   const loyaltyDiscount = roundMoney(Number(input.loyaltyDiscount) || 0);
   // Tier discount is snapshotted on the order at placement (before GST).
   const tierDiscount = roundMoney(Number(order.tierDiscountAmount) || 0);
-  const preTaxDiscount = roundMoney(tierDiscount + loyaltyDiscount);
+  const negotiatedDiscount = roundMoney(Number(order.negotiatedDiscountAmount) || 0);
+  const preTaxDiscount = roundMoney(tierDiscount + negotiatedDiscount + loyaltyDiscount);
   const isWholesaleWithLines =
     order.lineType === "WHOLESALE" && order.wholesaleLineItems.length > 0;
 
@@ -312,6 +313,8 @@ export async function createInvoiceFromOrder(
           hsnCode: tax.hsnCode,
           quantity: retailPricing!.quantity,
           unitPrice: retailPricing!.unitPrice,
+          // Pair list can contain odd paise; retain the half-paise piece snapshot.
+          listUnitPrice: order.listUnitPrice == null ? null : Number(order.listUnitPrice) / 2,
           discountAmount: totals.lines[0]!.discountAmount,
           taxableAmount: totals.lines[0]!.taxableAmount,
           gstRatePercent: totals.lines[0]!.gstRatePercent,

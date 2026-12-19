@@ -8,7 +8,9 @@ import { nextProcurementRequestPublicId } from "@/app/lib/procurement-requests";
 import { createOriginalPowerVersion } from "@/app/lib/alternate-power-workflow";
 import { createInvoiceFromOrder } from "@/app/lib/finance/create-invoice-from-order";
 import { assertHardCreditAtCheckout } from "@/app/lib/finance/credit-limit";
-import { resolveCustomerPricingTier, buildOrderTierSnapshot } from "@/app/lib/finance/pricing-tier";
+import { resolveCustomerPricingTier } from "@/app/lib/finance/pricing-tier";
+import { computeNegotiatedOrderLine, NegotiatedPriceError } from "@/app/lib/finance/negotiate-line-math";
+import { assertAdminNegotiationAllowed } from "@/app/lib/finance/admin-order-negotiate-feature-flags";
 import { orderTotalFromPairPrice } from "@/app/lib/lens-pricing";
 import { resolveCheckoutRedemption, applyOrderRedemption } from "@/app/lib/loyalty/redeem";
 import { generateUniqueOrderNumber } from "@/app/lib/order-numbers";
@@ -37,6 +39,9 @@ export async function placeCatalogOrder(input: {
   redeemPoints?: number | null;
   deliveryServiceId?: string | null;
   notes?: string | null;
+  pairUnitPrice?: number | null;
+  negotiatedDiscountAmount?: number | null;
+  negotiatedDiscountPercent?: number | null;
   request?: AuditRequestContext | null;
   /** Wholesale matrix cells use the same atomic LIVE stock path, one order per cell. */
   lineType?: "WHOLESALE";
@@ -45,6 +50,12 @@ export async function placeCatalogOrder(input: {
   if (!Number.isInteger(input.quantity) || input.quantity <= 0) {
     throw new CatalogOrderStockError("Quantity must be a positive whole number.", 400, "INVALID_QUANTITY");
   }
+  const requestedNegotiation = input.pairUnitPrice !== undefined ||
+    input.negotiatedDiscountAmount !== undefined || input.negotiatedDiscountPercent !== undefined;
+  if (input.lineType === "WHOLESALE" && requestedNegotiation) {
+    throw new NegotiatedPriceError("Wholesale negotiation is not part of Finance V1.");
+  }
+  assertAdminNegotiationAllowed(input.actorRole, requestedNegotiation);
   const quote = await prisma.lensProductPower.findUnique({
     where: { id: input.powerId },
     select: { lensProductVariant: { select: { sellingPrice: true } } },
@@ -60,14 +71,21 @@ export async function placeCatalogOrder(input: {
       throw new CatalogOrderStockError("Selected delivery service is not available.", 400, "DELIVERY_INVALID");
     }
   }
-  const gross = orderTotalFromPairPrice(Number(quote.lensProductVariant.sellingPrice), input.quantity);
-  const tier = buildOrderTierSnapshot(await resolveCustomerPricingTier(input.customerId), gross);
+  const tierDefinition = await resolveCustomerPricingTier(input.customerId);
+  const quoted = computeNegotiatedOrderLine({
+    listPairPrice: Number(quote.lensProductVariant.sellingPrice),
+    pairUnitPrice: input.pairUnitPrice,
+    pieceQuantity: input.quantity,
+    tier: tierDefinition,
+    discountAmount: input.negotiatedDiscountAmount,
+    discountPercent: input.negotiatedDiscountPercent,
+  });
   const customer = await prisma.user.findUnique({
     where: { id: input.customerId },
     select: { id: true, name: true, businessName: true, email: true, accountAction: true, creditAllowed: true, creditLimit: true },
   });
   if (!customer) throw new CatalogOrderStockError("Customer not found.", 404, "CUSTOMER_NOT_FOUND");
-  const credit = await assertHardCreditAtCheckout(customer, tier.totalAfterTier);
+  const credit = await assertHardCreditAtCheckout(customer, quoted.taxableBeforeLoyalty);
   if (!credit.ok) throw new CatalogOrderStockError(credit.message, 403, "CREDIT_LIMIT");
   const batchId = input.checkoutBatchId?.trim().slice(0, 64) || null;
   const assigneeId = await resolveOrderAssigneeId({ checkoutBatchId: batchId });
@@ -94,11 +112,24 @@ export async function placeCatalogOrder(input: {
     if (!(price > 0) || price !== Number(quote.lensProductVariant.sellingPrice)) {
       throw new CatalogOrderStockError("Catalog price changed. Review the order and retry.", 409, "PRICE_CHANGED");
     }
+    // Wholesale remains on its existing money path. Active groups have one
+    // list price equal to their member variant prices; both are checked here.
+    const skuGroupSnap = input.lineType === "WHOLESALE"
+      ? null : await resolveOrderSkuGroupSnapshot(leaf.id, tx);
+    const listPairPrice = skuGroupSnap?.listPairPrice ?? price;
+    if (!(listPairPrice > 0) || listPairPrice !== price) {
+      throw new CatalogOrderStockError("Catalog group price changed. Review the order and retry.", 409, "PRICE_CHANGED");
+    }
+    const pricing = computeNegotiatedOrderLine({
+      listPairPrice, pairUnitPrice: input.pairUnitPrice, pieceQuantity: input.quantity,
+      tier: tierDefinition, discountAmount: input.negotiatedDiscountAmount,
+      discountPercent: input.negotiatedDiscountPercent,
+    });
     const needsProcurement = reservedQuantity < input.quantity;
     const redemption = await resolveCheckoutRedemption({
       customerId: input.customerId,
       redeemPoints: input.actorRole === "CUSTOMER" ? input.redeemPoints : null,
-      orderGross: tier.totalAfterTier,
+      orderGross: pricing.taxableBeforeLoyalty,
       db: tx,
     });
     if (redemption.error) throw new CatalogOrderStockError(redemption.error, 400, "LOYALTY_INVALID");
@@ -106,22 +137,17 @@ export async function placeCatalogOrder(input: {
     const reference = `ORD-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const transaction = await tx.transaction.create({
       data: {
-        reference, amount: tier.totalAfterTier, currency: "INR", type: TransactionType.CREDIT,
+        reference, amount: pricing.taxableBeforeLoyalty, currency: "INR", type: TransactionType.CREDIT,
         status: TransactionStatus.COMPLETED, description: `Sale for order: ${reference}`, userId: input.actorId,
       },
     });
     await tx.ledgerEntry.create({
       data: {
         transactionId: transaction.id, entryType: LedgerEntryType.CREDIT,
-        amount: tier.totalAfterTier, description: `Sale for order: ${reference}`,
+        amount: pricing.taxableBeforeLoyalty, description: `Sale for order: ${reference}`,
       },
     });
 
-    // Wholesale stays ungrouped (V1). Retail place may snapshot an active SKU group.
-    const skuGroupSnap =
-      input.lineType === "WHOLESALE"
-        ? null
-        : await resolveOrderSkuGroupSnapshot(leaf.id, tx);
     const order = await tx.order.create({
       data: {
         orderNumber, checkoutBatchId: batchId, userId: input.customerId,
@@ -131,9 +157,12 @@ export async function placeCatalogOrder(input: {
         productSkuGroupId: skuGroupSnap?.productSkuGroupId ?? null,
         productSkuGroupLabel: skuGroupSnap?.productSkuGroupLabel ?? null,
         quantity: input.quantity, reservedQuantity, pickedQuantity: 0,
-        unitPrice: price, totalAmount: tier.totalAfterTier,
-        tierCode: tier.tierCode, tierDiscountPercent: tier.tierDiscountPercent,
-        tierDiscountAmount: tier.tierDiscountAmount,
+        unitPrice: pricing.pairUnitPrice, totalAmount: pricing.taxableBeforeLoyalty,
+        listUnitPrice: input.lineType === "WHOLESALE" ? null : pricing.listPairPrice,
+        negotiatedDiscountAmount: input.lineType === "WHOLESALE" ? 0 : pricing.negotiatedDiscountAmount,
+        negotiatedDiscountPercent: input.lineType === "WHOLESALE" ? null : pricing.negotiatedDiscountPercent,
+        tierCode: pricing.tier.tierCode, tierDiscountPercent: pricing.tier.tierDiscountPercent,
+        tierDiscountAmount: pricing.tier.tierDiscountAmount,
         sph: leaf.sph, cyl: leaf.cyl, axis: leaf.lensProductVariant.axis,
         add: leaf.lensProductVariant.addition?.value ?? null, eye: leaf.lensProductVariant.eye,
         status: needsProcurement ? OrderStatus.AWAITING_PROCUREMENT : OrderStatus.PENDING,
@@ -151,7 +180,7 @@ export async function placeCatalogOrder(input: {
           quantity: input.quantity,
           reservedQuantity,
           unitPrice: price,
-          totalAmount: gross,
+          totalAmount: orderTotalFromPairPrice(price, input.quantity),
           sph: leaf.sph,
           cyl: leaf.cyl,
           axis: leaf.lensProductVariant.axis,

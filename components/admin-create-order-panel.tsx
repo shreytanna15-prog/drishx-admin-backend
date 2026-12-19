@@ -48,6 +48,8 @@ import {
   ADMIN_CREATE_MAX_UI_TABS,
 } from "@/app/lib/admin-create-order-session";
 import { orderTotalFromPairPrice } from "@/app/lib/lens-pricing";
+import { useGetAdminNegotiationConfig } from "@/app/lib/modules/orders/query/use-get-admin-negotiation-config";
+import { useGetAdminCartQuote } from "@/app/lib/modules/orders/query/use-get-admin-cart-quote";
 import { AdminCreateOrderCustomerPicker } from "@/components/admin-create-order-customer-picker";
 import { AdminCreateOrderFreezeBubble } from "@/components/admin-create-order-freeze-bubble";
 import { AdminCreateOrderShopBrowse } from "@/components/admin-create-order-shop-browse";
@@ -156,6 +158,28 @@ export function AdminCreateOrderPanel() {
 
   const activeTab =
     session.tabs.find((t) => t.id === session.activeTabId) ?? session.tabs[0]!;
+  const { data: negotiationConfig } = useGetAdminNegotiationConfig();
+  const negotiationEnabled = Boolean(negotiationConfig?.negotiationEnabled);
+  const quoteLines = activeTab.lines.map((line) => ({
+    powerId: line.powerId,
+    quantity: line.quantity,
+    pairUnitPrice: line.pairUnitPriceInput === undefined ? undefined : Number(line.pairUnitPriceInput),
+    negotiatedDiscountAmount: line.negotiatedDiscountInput === undefined ? undefined : Number(line.negotiatedDiscountInput),
+  }));
+  const quoteInputsValid = quoteLines.every((line) =>
+    (line.pairUnitPrice === undefined || (Number.isFinite(line.pairUnitPrice) && line.pairUnitPrice > 0)) &&
+    (line.negotiatedDiscountAmount === undefined ||
+      (Number.isFinite(line.negotiatedDiscountAmount) && line.negotiatedDiscountAmount >= 0))
+  );
+  const {
+    data: cartQuote, loading: quoteLoading, refreshing: quoteRefreshing,
+    error: quoteError,
+  } = useGetAdminCartQuote({
+    customerId: activeTab.customer?.id ?? "",
+    lines: quoteLines,
+  }, negotiationEnabled && quoteInputsValid);
+  const quoteReady = cartQuote?.requestKey ===
+    `${activeTab.customer?.id ?? ""}:${JSON.stringify(quoteLines)}`;
 
   const [lensSearch, setLensSearch] = useState("");
   const [lensHits, setLensHits] = useState<CatalogPowerHit[]>([]);
@@ -324,6 +348,13 @@ export function AdminCreateOrderPanel() {
     );
   }
 
+  function editCartLinePrice(powerId: string, patch: { pairUnitPriceInput?: string; negotiatedDiscountInput?: string }) {
+    setSession((current) => patchTab(current, activeTab.id, (tab) => ({
+      ...tab,
+      lines: tab.lines.map((line) => line.powerId === powerId ? { ...line, ...patch } : line),
+    })));
+  }
+
   function dismissFreezePower(powerId: string) {
     setSession((s) =>
       patchTab(s, activeTab.id, (tab) => {
@@ -343,6 +374,10 @@ export function AdminCreateOrderPanel() {
       setSubmitError("Add at least one catalog line to the cart.");
       return;
     }
+    if (negotiationEnabled && (!quoteInputsValid || !quoteReady || quoteLoading || quoteRefreshing || quoteError)) {
+      setSubmitError("Review the pair price and discount on each line, then wait for the updated total.");
+      return;
+    }
     placeLockRef.current = true;
     setPlacing(true);
     setSubmitError(null);
@@ -350,6 +385,7 @@ export function AdminCreateOrderPanel() {
 
     const checkoutBatchId = `admin_batch_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const failures: string[] = [];
+    const failedPowerIds = new Set<string>();
     let firstOrderId: string | null = null;
     let successCount = 0;
 
@@ -363,10 +399,15 @@ export function AdminCreateOrderPanel() {
           notes: activeTab.notes.trim() || undefined,
           deliveryServiceId: activeTab.deliveryServiceId || undefined,
           checkoutBatchId,
+          ...(negotiationEnabled ? {
+            ...(line.pairUnitPriceInput !== undefined ? { unitPrice: Number(line.pairUnitPriceInput) } : {}),
+            ...(line.negotiatedDiscountInput !== undefined ? { negotiatedDiscountAmount: Number(line.negotiatedDiscountInput) } : {}),
+          } : {}),
         });
         successCount += 1;
         if (!firstOrderId) firstOrderId = res.order.id;
       } catch (err) {
+        failedPowerIds.add(line.powerId);
         const message =
           err instanceof AdminApiError ? err.message : "Place failed.";
         failures.push(`${powerLabel(line.power)}: ${message}`);
@@ -409,20 +450,23 @@ export function AdminCreateOrderPanel() {
 
     if (successCount > 0) {
       setSession((s) =>
-        patchTab(s, activeTab.id, {
-          lines: [],
-          uiFreezeQty: {},
-          notes: "",
-        })
+        patchTab(s, activeTab.id, (tab) => ({
+          ...tab,
+          lines: tab.lines.filter((line) => failedPowerIds.has(line.powerId)),
+          uiFreezeQty: Object.fromEntries(
+            Object.entries(tab.uiFreezeQty).filter(([powerId]) => failedPowerIds.has(powerId))
+          ),
+          notes: failedPowerIds.size > 0 ? tab.notes : "",
+        }))
       );
-      if (firstOrderId) {
+      if (firstOrderId && failures.length === 0) {
         router.push(`/orders/${firstOrderId}`);
         return;
       }
     }
 
     if (failures.length > 0) {
-      setSubmitError(failures.join(" "));
+      setSubmitError(`${successCount} placed; ${failures.length} failed. Review the remaining lines and retry. ${failures.join(" ")}`);
     }
   }
 
@@ -830,14 +874,39 @@ export function AdminCreateOrderPanel() {
                   <div className="font-semibold text-(--brand-text)">
                     {line.quantity} × {line.power.name || line.power.skuCode}
                   </div>
-                  <div className="text-xs text-(--brand-text-muted)">
-                    {formatMoney(
+                   <div className="text-xs text-(--brand-text-muted)">
+                     {formatMoney(
                       orderTotalFromPairPrice(
                         Number(line.power.price),
                         line.quantity
                       )
-                    )}
-                  </div>
+                     )}
+                   </div>
+                   {negotiationEnabled ? (
+                     <div className="mt-2 grid grid-cols-2 gap-2">
+                       <label className="text-xs font-semibold text-(--brand-label)">
+                         Unit / pair (pre-tier)
+                         <Input type="number" min="0.01" step="0.01"
+                           value={line.pairUnitPriceInput ?? String(quoteReady ? (cartQuote?.items.find((item) => item.powerId === line.powerId)?.listPairPrice ?? line.power.price) : line.power.price)}
+                           onChange={(event) => editCartLinePrice(line.powerId, { pairUnitPriceInput: event.target.value })}
+                           className="mt-1 h-9 border-(--brand-input-border) bg-(--brand-input-bg)" />
+                       </label>
+                       <label className="text-xs font-semibold text-(--brand-label)">
+                         Extra discount (₹)
+                         <Input type="number" min="0" step="0.01"
+                           value={line.negotiatedDiscountInput ?? "0"}
+                           onChange={(event) => editCartLinePrice(line.powerId, { negotiatedDiscountInput: event.target.value })}
+                           className="mt-1 h-9 border-(--brand-input-border) bg-(--brand-input-bg)" />
+                       </label>
+                       {quoteReady && cartQuote?.items.find((item) => item.powerId === line.powerId) ? (() => {
+                         const row = cartQuote.items.find((item) => item.powerId === line.powerId)!;
+                         return <p className="col-span-2 text-xs text-(--brand-text-muted)">
+                           List {formatMoney(row.listPairPrice)}/pair · Tier -{formatMoney(row.tierDiscountAmount)} · GST {formatMoney(row.gstAmount)} · Total {formatMoney(row.grandTotal)}
+                           {row.belowCost ? <span className="ml-1 text-(--brand-danger)">Below purchase cost</span> : null}
+                         </p>;
+                       })() : null}
+                     </div>
+                   ) : null}
                   <button
                     type="button"
                     className="mt-1 text-xs font-semibold text-(--brand-danger)"
@@ -850,11 +919,14 @@ export function AdminCreateOrderPanel() {
             </ul>
           )}
           <div className="border-t border-(--brand-card-border) pt-3 text-sm font-semibold text-(--brand-text)">
-            Est. total: {formatMoney(cartTotal)}
+             {negotiationEnabled ? "Est. total incl. GST:" : "Est. total:"} {quoteReady && negotiationEnabled ? formatMoney(cartQuote!.total) : negotiationEnabled ? "Updating…" : formatMoney(cartTotal)}
+             {negotiationEnabled && (quoteLoading || quoteRefreshing) ? <p className="text-xs text-(--brand-label)">Updating preview…</p> : null}
+             {negotiationEnabled && quoteError ? <p role="alert" className="text-xs text-(--brand-danger)">{quoteError.message}</p> : null}
+             {negotiationEnabled && cartQuote?.taxIncomplete ? <p className="text-xs text-(--brand-label)">GST uses the company default until a product tax mapping is configured.</p> : null}
           </div>
           <Button
             type="button"
-            disabled={placing || activeTab.lines.length === 0}
+             disabled={placing || activeTab.lines.length === 0 || (negotiationEnabled && (!quoteInputsValid || !quoteReady || quoteLoading || quoteRefreshing || Boolean(quoteError)))}
             className="h-11 w-full rounded-xl bg-(--brand-primary) font-extrabold text-(--brand-primary-text)"
             onClick={() => void placeCatalogBatch()}
           >

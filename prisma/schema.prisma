@@ -708,6 +708,12 @@ model Order {
   pickedQuantity        Float                      @default(0)
   unitPrice             Decimal
   totalAmount           Decimal
+  /// Server list pair price at place (variant or active group); null on history.
+  listUnitPrice         Decimal?                  @db.Decimal(12, 2)
+  /// Extra admin-negotiated discount on this order line before GST.
+  negotiatedDiscountAmount Decimal                @default(0) @db.Decimal(12, 2)
+  /// Optional percent entered by admin; absolute amount is authoritative.
+  negotiatedDiscountPercent Decimal?               @db.Decimal(5, 2)
   /// Snapshot of customer pricing tier at placement (invoice reprint fidelity).
   tierCode              String?
   tierDiscountPercent   Decimal?
@@ -965,6 +971,8 @@ model InvoiceLine {
   hsnCode        String?
   quantity       Decimal
   unitPrice      Decimal
+  /// Per-piece list at issue; null on invoices predating Finance V1.
+  listUnitPrice  Decimal? @db.Decimal(12, 4)
   discountAmount Decimal  @default(0)
   taxableAmount  Decimal
   gstRatePercent Decimal

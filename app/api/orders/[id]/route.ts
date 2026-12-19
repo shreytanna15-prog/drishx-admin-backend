@@ -865,6 +865,15 @@ export async function PATCH(
     }
 
     if (pricingTouched) {
+      if (Number(existingOrder.negotiatedDiscountAmount) > 0 ||
+          existingOrder.negotiatedDiscountPercent !== null ||
+          (existingOrder.listUnitPrice !== null &&
+           Number(existingOrder.unitPrice) !== Number(existingOrder.listUnitPrice))) {
+        return NextResponse.json(
+          { error: "A negotiated order cannot be re-priced from the generic order editor. Use the invoice-gated correction workflow." },
+          { status: 409 }
+        );
+      }
       // C10: wholesale multi-line orders cannot be safely re-priced from header alone.
       if (existingOrder.lineType === "WHOLESALE") {
         return NextResponse.json(
