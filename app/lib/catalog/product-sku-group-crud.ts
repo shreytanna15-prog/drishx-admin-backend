@@ -6,6 +6,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
 import { assertGroupActivatable } from "./product-sku-group-activate";
 import { ProductSkuGroupError } from "./product-sku-group-errors";
+import { buildSkuGroupCellIndex } from "./product-sku-group-cell-index";
 
 function dec(n: number): Prisma.Decimal {
   return new Prisma.Decimal(n);
@@ -149,15 +150,25 @@ export async function upsertProductSkuGroup(input: UpsertSkuGroupInput) {
     );
   }
 
-  const primaryVariantId =
-    input.primaryVariantId && ids.includes(input.primaryVariantId)
-      ? input.primaryVariantId
-      : ids[0]!;
+  if (input.primaryVariantId && !ids.includes(input.primaryVariantId)) {
+    throw new ProductSkuGroupError(
+      "Primary variant must be one of the group members.",
+      400,
+      "INVALID_PRIMARY_VARIANT"
+    );
+  }
 
   const existing = await prisma.productSkuGroup.findUnique({
     where: { productId: input.productId },
     include: groupInclude,
   });
+
+  // No silent default to the first member: keep the existing primary if it is
+  // still a member, otherwise leave it null (picker uses member order).
+  const primaryVariantId = input.primaryVariantId
+    ?? (existing?.primaryVariantId && ids.includes(existing.primaryVariantId)
+      ? existing.primaryVariantId
+      : null);
 
   // If currently active, validate the would-be state before writing
   if (existing?.isActive) {
@@ -314,17 +325,23 @@ export async function deactivateProductSkuGroup(productId: string) {
 export async function deleteProductSkuGroup(productId: string) {
   const group = await prisma.productSkuGroup.findUnique({
     where: { productId },
-    select: { id: true },
+    select: { id: true, isActive: true },
   });
   if (!group) {
     throw new ProductSkuGroupError("No SKU group on this product.", 404, "NOT_FOUND");
+  }
+  if (group.isActive) {
+    throw new ProductSkuGroupError(
+      "Deactivate the group before deleting it.",
+      409,
+      "GROUP_ACTIVE"
+    );
   }
   await prisma.productSkuGroup.delete({ where: { id: group.id } });
   return { ok: true as const };
 }
 
-/** Guard: variant is member of an active group. */
-export async function assertVariantNotLockedByActiveGroup(
+/** Guard: variant is member of an active group. */export async function assertVariantNotLockedByActiveGroup(
   variantId: string,
   action: "price" | "delete"
 ): Promise<void> {
@@ -343,4 +360,46 @@ export async function assertVariantNotLockedByActiveGroup(
       "ACTIVE_GROUP_LOCK"
     );
   }
+}
+
+/** Active groups that would degrade to the legacy list (picker health, I-24). */
+export async function listUnhealthyActiveSkuGroups() {
+  const groups = await prisma.productSkuGroup.findMany({
+    where: { isActive: true },
+    include: {
+      members: {
+        include: {
+          variant: {
+            select: { id: true, isActive: true, skuCode: true, sphMin: true, sphMax: true, cylMin: true, cylMax: true, axis: true },
+          },
+        },
+      },
+    },
+  });
+  const out: Array<{ groupId: string; productId: string; name: string | null; messages: string[] }> = [];
+  for (const group of groups) {
+    const active = group.members.filter((m) => m.variant.isActive);
+    const messages: string[] = [];
+    if (active.length < 2) messages.push("Active group has fewer than 2 active member variants.");
+    if (active.length >= 2) {
+      const index = buildSkuGroupCellIndex(
+        active.map((m) => ({
+          variantId: m.variant.id,
+          skuCode: m.variant.skuCode,
+          sphMin: num(m.variant.sphMin),
+          sphMax: num(m.variant.sphMax),
+          cylMin: num(m.variant.cylMin),
+          cylMax: num(m.variant.cylMax),
+          axis: m.variant.axis,
+        }))
+      );
+      if (index.collisions.length > 0) {
+        messages.push(`Active group has ${index.collisions.length} overlapping power cell(s).`);
+      }
+    }
+    if (messages.length > 0) {
+      out.push({ groupId: group.id, productId: group.productId, name: group.name, messages });
+    }
+  }
+  return out;
 }

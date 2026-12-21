@@ -335,6 +335,25 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Negotiation is only supported on catalog retail lines (I-09): never silently ignore it here.
+    try {
+      const legacyNegotiation = readAdminNegotiationFields(body, session.role);
+      if (Object.keys(legacyNegotiation).length > 0) {
+        return NextResponse.json(
+          { error: "Negotiated pricing is only available for catalog retail lines.", code: "NEGOTIATION_NOT_SUPPORTED" },
+          { status: 400 }
+        );
+      }
+    } catch (negotiationErr) {
+      if (negotiationErr instanceof AdminNegotiationError) {
+        return NextResponse.json(
+          { error: negotiationErr.message, code: negotiationErr.code },
+          { status: negotiationErr.status }
+        );
+      }
+      throw negotiationErr;
+    }
+
     // PHASE-C cutover: customers place SV/KT/V2 through the catalog branch
     // above; this legacy branch stays for history + staff on-behalf.
     try {

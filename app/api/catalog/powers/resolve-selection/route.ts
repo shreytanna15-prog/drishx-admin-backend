@@ -7,20 +7,27 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const productId = String(body?.productId ?? "").trim();
-    if (!productId) {
+    if (!productId || productId.length > 64) {
       return NextResponse.json(
         { error: "productId is required.", code: "VALIDATION" },
         { status: 400 }
       );
     }
+    const sph = Number(body?.sph);
+    const cyl = Number(body?.cyl);
+    const axis =
+      body?.axis == null || body.axis === "" ? null : Number(body.axis);
+    if (!Number.isFinite(sph) || !Number.isFinite(cyl) || (axis !== null && !Number.isFinite(axis))) {
+      return NextResponse.json(
+        { error: "sph, cyl (and axis when provided) must be finite numbers.", code: "VALIDATION" },
+        { status: 400 }
+      );
+    }
     const result = await resolveGroupedPowerSelection({
       productId,
-      sph: Number(body?.sph),
-      cyl: Number(body?.cyl),
-      axis:
-        body?.axis == null || body.axis === ""
-          ? null
-          : Number(body.axis),
+      sph,
+      cyl,
+      axis,
     });
     return NextResponse.json(result);
   } catch (error) {

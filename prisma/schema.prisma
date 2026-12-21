@@ -718,6 +718,9 @@ model Order {
   tierCode              String?
   tierDiscountPercent   Decimal?
   tierDiscountAmount    Decimal?
+  /// Pricing math version: 1 = tier computed on admin-edited gross (legacy);
+  /// 2 = tier computed on list gross, charged pair already includes tier (D1 Option A).
+  pricingModelVersion   Int                        @default(1)
   /// Customer-selected prescription at checkout (cart), not catalog lens defaults.
   sph                   Decimal?
   cyl                   Decimal?

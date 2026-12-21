@@ -133,7 +133,13 @@ describe("order status / dispatch route contracts (Phase 1)", () => {
     assert.equal(src.includes("InvoiceStatus.PAID"), false);
     assert.equal(src.includes("InvoiceStatus.ISSUED"), false);
     assert.match(src, /cancelOrderInTransaction|voidUnpaidInvoiceOnOrderCancel/);
-    assert.match(src, /assertOrderInvoiceAllowsCancellation/);
+    // The invoice gate now lives inside the cancelling transaction (I-17).
+    const cancelSrc = readFileSync(
+      join(process.cwd(), "app/lib/cancel-order.ts"),
+      "utf8"
+    );
+    assert.match(cancelSrc, /assertOrderInvoiceAllowsCancellation\(orderId, tx\)/);
+    assert.match(cancelSrc, /FOR UPDATE/);
     // Legacy status→invoice coupling must stay gone.
     assert.equal(
       /invoice\.updateMany\(\s*\{[\s\S]*?status:\s*status\s*===\s*[\"']COMPLETED[\"']/.test(

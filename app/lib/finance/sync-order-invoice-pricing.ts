@@ -18,6 +18,7 @@ import {
   SYNC_INVOICE_MONEY_EPS,
   computeInvoiceMoneyDelta,
   invoiceMoneyDeltaIsNoop,
+  orderSnapshotIsNegotiated,
   type InvoiceMoneySnapshot,
 } from "./sync-order-invoice-pricing-policy";
 
@@ -25,6 +26,7 @@ export {
   computeInvoiceMoneyDelta,
   invoiceMoneyDeltaIsNoop,
   invoiceStatusBlocksOrderPricingEdit,
+  orderSnapshotIsNegotiated,
   type InvoiceMoneyDelta,
   type InvoiceMoneySnapshot,
 } from "./sync-order-invoice-pricing-policy";
@@ -72,6 +74,24 @@ export async function syncUnpaidInvoiceAfterOrderPricingEdit(
   });
   if (!invoice) {
     return { ok: true, skipped: true };
+  }
+
+  // Defense in depth (I-13): a negotiated order must never be re-priced here,
+  // even if a caller bypasses the route guard.
+  const orderSnapshot = await db.order.findUnique({
+    where: { id: input.orderId },
+    select: {
+      unitPrice: true,
+      listUnitPrice: true,
+      negotiatedDiscountAmount: true,
+      negotiatedDiscountPercent: true,
+      pricingModelVersion: true,
+    },
+  });
+  if (orderSnapshot && orderSnapshotIsNegotiated(orderSnapshot)) {
+    throw new OrderPricingInvoiceSyncError(
+      "A negotiated order cannot be re-priced from the generic order editor. Use the invoice-gated correction workflow."
+    );
   }
 
   if (SYNC_INVOICE_BLOCKED_STATUSES.has(invoice.status)) {

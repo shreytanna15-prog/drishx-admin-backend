@@ -35,6 +35,13 @@ export function roundMoney(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+export class TaxCalcError extends Error {
+  constructor(message: string, readonly code = "TAXABLE_NEGATIVE") {
+    super(message);
+    this.name = "TaxCalcError";
+  }
+}
+
 export function calculateTaxLine(
   input: TaxLineInput,
   isInterState: boolean
@@ -43,7 +50,16 @@ export function calculateTaxLine(
   const rate = Number(input.unitPrice) || 0;
   const discount = roundMoney(Number(input.discountAmount) || 0);
   const gross = roundMoney(qty * rate);
-  const taxable = roundMoney(Math.max(0, gross - discount));
+  const rawTaxable = roundMoney(gross - discount);
+  // Never silently clamp: a discount larger than the line gross is a caller bug
+  // (e.g. a double-subtracted tier) and must surface instead of zeroing tax.
+  if (rawTaxable < 0) {
+    throw new TaxCalcError(
+      "Discount cannot exceed the line amount before tax.",
+      "TAXABLE_NEGATIVE"
+    );
+  }
+  const taxable = rawTaxable;
   const gstRate = Number(input.gstRatePercent) || 0;
   const gstTotal = roundMoney((taxable * gstRate) / 100);
 

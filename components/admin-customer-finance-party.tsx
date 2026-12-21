@@ -19,17 +19,33 @@ export function AdminCustomerFinanceParty({ customerId }: { customerId: string }
       {loading && !data ? <TableSkeleton compact columns={5} rows={4} /> : null}
       {error ? <p role="alert" className="text-sm text-(--brand-danger)">{error.message} <button type="button" onClick={() => void refetch()} className="underline">Retry</button></p> : null}
       {data ? <>
-        <p className="text-sm font-semibold text-(--brand-text)">
-          Outstanding {formatInvoiceMoney(data.outstanding)} · Credit limit {data.creditLimit == null ? "No limit" : formatInvoiceMoney(data.creditLimit)}
-          {refreshing ? " · Updating…" : ""}
-        </p>
+        {(() => {
+          const limit = data.creditLimit;
+          const avail = data.availableCredit;
+          const over = avail != null && avail < 0;
+          const low = !over && limit != null && avail != null && avail <= limit * 0.2;
+          const tone = over
+            ? "text-(--brand-danger)"
+            : low
+              ? "text-amber-600 dark:text-amber-400"
+              : "text-(--brand-text)";
+          return (
+            <p className={`text-sm font-semibold ${tone}`}>
+              Limit {limit == null ? "No limit" : formatInvoiceMoney(limit)} · Used{" "}
+              {formatInvoiceMoney(data.outstanding)} · Available{" "}
+              {avail == null ? "—" : formatInvoiceMoney(avail)}
+              {data.onHold ? " · On hold" : ""}
+              {refreshing ? " · Updating…" : ""}
+            </p>
+          );
+        })()}
         <div className="space-y-3">
           <h3 className="font-bold text-(--brand-text)">Invoices ({data.total})</h3>
           {data.invoices.length === 0 ? <p className="text-sm text-(--brand-text-muted)">No invoices yet.</p> : data.invoices.map((invoice) => (
             <article key={invoice.id} className="rounded-xl border border-(--brand-card-border) p-3 text-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <Link href={`/finance/invoices/${invoice.id}`} className="font-semibold text-(--brand-link) hover:underline">{invoice.invoiceNumber}</Link>
-                <span className="text-(--brand-text)">{invoice.status} · {formatInvoiceMoney(invoice.amount)}</span>
+                <span className="text-(--brand-text)">{invoice.status} · {invoice.issuedAt ? new Date(invoice.issuedAt).toLocaleDateString("en-IN") : "—"}{invoice.dueDate ? ` → ${new Date(invoice.dueDate).toLocaleDateString("en-IN")}` : ""} · {formatInvoiceMoney(invoice.amount)}</span>
               </div>
               {invoice.order && (invoice.order.negotiatedDiscountAmount > 0 || invoice.order.tierDiscountAmount > 0) ? (
                 <p className="mt-1 text-xs text-(--brand-text-muted)">

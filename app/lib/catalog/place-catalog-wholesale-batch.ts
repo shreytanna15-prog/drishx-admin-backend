@@ -9,6 +9,7 @@ import { CatalogOrderStockError, lockCatalogOrderPower, recordCatalogReservation
 import { getCatalogReservedForPowers } from "./catalog-stock-position";
 import { orderTotalFromPairPrice } from "@/app/lib/lens-pricing";
 import { resolveCustomerPricingTier, buildOrderTierSnapshot } from "@/app/lib/finance/pricing-tier";
+import { roundMoney } from "@/app/lib/finance/tax-calc";
 import { assertHardCreditAtCheckout } from "@/app/lib/finance/credit-limit";
 import { createInvoiceFromOrder } from "@/app/lib/finance/create-invoice-from-order";
 import { resolveCheckoutRedemption, applyOrderRedemption } from "@/app/lib/loyalty/redeem";
@@ -177,7 +178,11 @@ export async function placeCatalogWholesaleBatch(input: {
         ...assignmentCreateFields(assignedToId), ...attribution,
         lineType: CartLineType.WHOLESALE, lensType: lines[0]!.lensType,
         quantity: totalQuantity, reservedQuantity: reservedTotal, pickedQuantity: 0,
-        unitPrice: lines[0]!.price, totalAmount: snapshot.totalAfterTier,
+        // Header is identity only for wholesale (lensProductPowerId stays null for
+        // reserved math). unitPrice is a per-piece average so reports never mistake
+        // the first line's price for the whole order price (I-20).
+        unitPrice: totalQuantity > 0 ? roundMoney(Number(snapshot.totalAfterTier) / totalQuantity) : 0,
+        totalAmount: snapshot.totalAfterTier,
         tierCode: snapshot.tierCode, tierDiscountPercent: snapshot.tierDiscountPercent,
         tierDiscountAmount: snapshot.tierDiscountAmount,
         status: needsProcurement ? OrderStatus.AWAITING_PROCUREMENT : OrderStatus.PENDING,

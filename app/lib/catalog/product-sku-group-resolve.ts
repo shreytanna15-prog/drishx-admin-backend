@@ -5,10 +5,6 @@
 import { prisma } from "../prisma";
 import { getCatalogReservedForPowers } from "./catalog-stock-position";
 import {
-  CatalogPoResolveError,
-  ensureCatalogPowerLeaf,
-} from "./catalog-po-resolve";
-import {
   axisKeyFor,
   buildSkuGroupCellIndex,
   cellKey,
@@ -30,7 +26,8 @@ export type ResolveSelectionInput = {
 };
 
 export type ResolveSelectionResult = {
-  lensProductPowerId: string;
+  /** Null when no catalog leaf exists yet for this power (resolve is read-only). */
+  lensProductPowerId: string | null;
   variantId: string;
   groupId: string;
   sellingPrice: number;
@@ -38,7 +35,8 @@ export type ResolveSelectionResult = {
   sph: number;
   cyl: number;
   axis: number | null;
-  skuCode: string;
+  addition: number | null;
+  eye: string | null;
   name: string;
 };
 
@@ -76,6 +74,8 @@ export async function resolveGroupedPowerSelection(
               cylMin: true,
               cylMax: true,
               axis: true,
+              eye: true,
+              addition: { select: { value: true } },
             },
           },
         },
@@ -152,23 +152,25 @@ export async function resolveGroupedPowerSelection(
     );
   }
 
-  let leaf;
-  try {
-    leaf = await ensureCatalogPowerLeaf(prisma, variantId, sph, cyl);
-  } catch (err) {
-    if (err instanceof CatalogPoResolveError) {
-      throw new ProductSkuGroupError(err.message, err.status, err.code);
-    }
-    throw err;
-  }
-  const reserved = await getCatalogReservedForPowers([leaf.id]);
-  const available = Math.max(
-    0,
-    leaf.quantity - leaf.blockedQty - (reserved.get(leaf.id) ?? 0)
-  );
+  // Read-only resolve (I-28): never create a catalog leaf during customer browse.
+  // The leaf is created at add-to-cart / place where the quantity is real and auth exists.
+  const leaf = await prisma.lensProductPower.findFirst({
+    where: {
+      lensProductVariantId: variantId,
+      sph: { equals: sph },
+      cyl: { equals: cyl },
+    },
+    select: { id: true, quantity: true, blockedQty: true },
+  });
+  const reserved = leaf
+    ? await getCatalogReservedForPowers([leaf.id])
+    : new Map<string, number>();
+  const available = leaf
+    ? Math.max(0, leaf.quantity - leaf.blockedQty - (reserved.get(leaf.id) ?? 0))
+    : 0;
 
   return {
-    lensProductPowerId: leaf.id,
+    lensProductPowerId: leaf?.id ?? null,
     variantId,
     groupId: group.id,
     sellingPrice: num(group.sellingPrice),
@@ -176,7 +178,11 @@ export async function resolveGroupedPowerSelection(
     sph,
     cyl,
     axis: member.variant.axis,
-    skuCode: member.variant.skuCode,
+    addition:
+      member.variant.addition?.value != null
+        ? Number(member.variant.addition.value)
+        : null,
+    eye: member.variant.eye,
     name: member.variant.name,
   };
 }

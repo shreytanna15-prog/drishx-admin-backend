@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionOrUnauthorized } from "../../../lib/session-auth";
 import { prisma } from "../../../lib/prisma";
+import { redactInvoiceLinesForCustomer } from "../../../lib/finance/invoice-customer-redaction";
 
 // GET /api/invoices/:id
 // Access: ADMIN | EMPLOYEE | CUSTOMER (customer can only view own invoice)
@@ -54,6 +55,14 @@ export async function GET(
 
     if (session.role === "CUSTOMER" && invoice.userId !== session.userId) {
       return NextResponse.json({ error: "Forbidden." }, { status: 403 });
+    }
+
+    // D6: customers never see the internal list-price snapshot.
+    if (session.role === "CUSTOMER") {
+      return NextResponse.json({
+        ...invoice,
+        lines: redactInvoiceLinesForCustomer(invoice.lines),
+      });
     }
 
     return NextResponse.json(invoice);

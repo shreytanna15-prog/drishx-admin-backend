@@ -15,7 +15,7 @@ import { placeWholesaleCheckoutBatches } from "../../../lib/wholesale-checkout-b
 import { placeCatalogWholesaleBatch } from "../../../lib/catalog/place-catalog-wholesale-batch";
 import { groupCatalogWholesaleRows } from "../../../lib/catalog/wholesale-batch-grouping";
 import { CatalogOrderStockError } from "../../../lib/catalog/catalog-order-stock";
-import { assertCatalogSelfServeAllowed } from "../../../lib/catalog/catalog-order-feature-flags";
+import { assertCatalogSelfServeAllowed, assertLegacySelfServeAllowed } from "../../../lib/catalog/catalog-order-feature-flags";
 import {
   CatalogLivePolicyError,
   resolveCatalogLiveMode,
@@ -227,6 +227,16 @@ export async function POST(req: NextRequest) {
         failures,
         ...(failures.length ? { error: failures.join("\n"), code: firstCode } : {}),
       }, { status: failures.length ? (successCount ? 207 : firstStatus) : 200 });
+    }
+
+    // D4: the legacy wholesale fallback is retired for new orders (all roles).
+    try {
+      assertLegacySelfServeAllowed(session.role, "order");
+    } catch (legacyErr) {
+      return NextResponse.json(
+        { error: (legacyErr as Error).message, code: (legacyErr as { code?: string }).code },
+        { status: 403 }
+      );
     }
 
     const legacyBatches = [];

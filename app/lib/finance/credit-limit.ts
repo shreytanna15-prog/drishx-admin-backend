@@ -1,4 +1,5 @@
 import { prisma } from "@/app/lib/prisma";
+import type { Prisma } from "@prisma/client";
 import { roundMoney } from "./tax-calc";
 import {
   assessCheckoutCreditSync,
@@ -35,8 +36,11 @@ export async function checkCreditLimitWarning(
   return `Credit limit warning: projected outstanding ₹${projected.toLocaleString("en-IN")} exceeds limit ₹${limit.toLocaleString("en-IN")}.`;
 }
 
-export async function getCustomerOutstanding(customerId: string): Promise<number> {
-  const agg = await prisma.invoice.aggregate({
+export async function getCustomerOutstanding(
+  customerId: string,
+  db: Prisma.TransactionClient | typeof prisma = prisma
+): Promise<number> {
+  const agg = await db.invoice.aggregate({
     where: {
       userId: customerId,
       status: { in: ["ISSUED", "PARTIALLY_PAID", "OVERDUE"] },
@@ -48,17 +52,19 @@ export async function getCustomerOutstanding(customerId: string): Promise<number
 
 /**
  * Phase D hard credit gate before committing an order that increases receivables.
+ * Pass the transaction client so the check reads a locked, consistent snapshot (I-16).
  */
 export async function assertHardCreditAtCheckout(
   customer: CheckoutCreditFields & { id: string },
-  orderTotal: number
+  orderTotal: number,
+  db: Prisma.TransactionClient | typeof prisma = prisma
 ): Promise<{ ok: true } | CheckoutCreditDenial> {
   const sync = assessCheckoutCreditSync(customer, orderTotal);
   if (sync) return sync;
 
   const amount = roundMoney(Math.max(0, Number(orderTotal) || 0));
   const limit = Number(customer.creditLimit);
-  const outstanding = await getCustomerOutstanding(customer.id);
+  const outstanding = await getCustomerOutstanding(customer.id, db);
   const projected = roundMoney(outstanding + amount);
   if (projected <= limit) return { ok: true };
 

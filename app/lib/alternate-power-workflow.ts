@@ -30,6 +30,7 @@ import {
   computeOrderReservedQuantity,
   getOrderLensId,
 } from "./order-inventory";
+import { shouldRetryAlternateAcceptAsSoft } from "./alternate-accept-policy";
 import { prisma } from "./prisma";
 
 type TxClient = Prisma.TransactionClient | typeof prisma;
@@ -384,6 +385,12 @@ export async function acceptAlternateSuggestion(input: {
     throw new Error("Suggestion is no longer pending.");
   }
 
+  const actor = await prisma.user.findUnique({
+    where: { id: input.actorUserId },
+    select: { role: true },
+  });
+  const actorRole = actor?.role ?? "CUSTOMER";
+
   const latestVersion = await prisma.orderPowerVersion.findFirst({
     where: { orderId: order.id },
     orderBy: { versionNumber: "desc" },
@@ -458,7 +465,8 @@ export async function acceptAlternateSuggestion(input: {
       if (!acceptPowerId) {
         throw new Error("Suggestion has no catalog power to accept.");
       }
-      // Prefer LIVE full coverage; fall back to NON_LIVE partial reserve for procurement restart.
+      // Prefer LIVE full coverage; only an insufficient-stock error, and only for
+      // actors allowed to place NON_LIVE (ADMIN), may retry as a soft reserve.
       try {
         const liveReserve = await calculateCatalogReservation(
           tx,
@@ -469,7 +477,10 @@ export async function acceptAlternateSuggestion(input: {
         catalogReserved = liveReserve.reservedQuantity;
         catalogNeedsProcurement = false;
         catalogStatus = OrderStatus.PENDING;
-      } catch {
+      } catch (error) {
+        if (!shouldRetryAlternateAcceptAsSoft(error, actorRole)) {
+          throw error;
+        }
         const soft = await calculateCatalogReservation(
           tx,
           acceptPowerId,

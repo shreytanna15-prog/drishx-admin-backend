@@ -438,6 +438,7 @@ export type ProductSkuGroup = {
 };
 
 export type SkuGroupPreviewCell = {
+  axis: number | null;
   sph: number;
   cyl: number;
   variantId: string | null;
@@ -450,7 +451,9 @@ export type SkuGroupPreview = {
   cylValues: number[];
   legend: { variantId: string; skuCode: string; color: string }[];
   cells: SkuGroupPreviewCell[];
+  axes: Array<{ axis: number | null; axisKey: string; allowedCylBySph: Record<string, number[]> }>;
   allowedCylBySph: Record<string, number[]>;
+  allowedCylBySphByAxis: Record<string, Record<string, number[]>>;
   collisions: Array<{
     key: string;
     sph: number;

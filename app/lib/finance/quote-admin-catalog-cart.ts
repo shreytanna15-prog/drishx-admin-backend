@@ -17,6 +17,7 @@ export async function quoteAdminCatalogCart(input: {
     quantity: number;
     pairUnitPrice?: number;
     negotiatedDiscountAmount?: number;
+    negotiatedDiscountPercent?: number;
   }>;
 }) {
   if (input.lines.length === 0 || input.lines.length > 40) {
@@ -50,12 +51,13 @@ export async function quoteAdminCatalogCart(input: {
     }
     const group = await resolveOrderSkuGroupSnapshot(leaf.id);
     const listPairPrice = group?.listPairPrice ?? Number(variant.sellingPrice);
-    if (listPairPrice <= 0 || listPairPrice !== Number(variant.sellingPrice)) {
-      throw new NegotiatedPriceError("Catalog list price changed. Refresh and retry.", "PRICE_CHANGED", 409);
+    if (!(listPairPrice > 0)) {
+      throw new NegotiatedPriceError("Catalog list price is invalid. Refresh and retry.", "PRICE_CHANGED", 409);
     }
     const pricing = computeNegotiatedOrderLine({
       listPairPrice, pairUnitPrice: line.pairUnitPrice, pieceQuantity: line.quantity,
       tier, discountAmount: line.negotiatedDiscountAmount,
+      discountPercent: line.negotiatedDiscountPercent,
     });
     const tax = await resolveProductTax({
       lensType: FAMILY_TYPE[variant.product.family.code],
@@ -63,7 +65,8 @@ export async function quoteAdminCatalogCart(input: {
     });
     const invoice = computeInvoicePricingFromOrder({
       pairUnitPrice: pricing.pairUnitPrice, pieceQuantity: line.quantity,
-      discountAmount: pricing.tier.tierDiscountAmount + pricing.negotiatedDiscountAmount,
+      // v2: tier is already inside pairUnitPrice (D1 Option A) — never subtract it again.
+      discountAmount: pricing.negotiatedDiscountAmount,
       gstRatePercent: tax.gstRatePercent,
       isInterState: pos.isInterState,
     });
@@ -75,6 +78,7 @@ export async function quoteAdminCatalogCart(input: {
       gross: invoice.lineGross,
       tierDiscountAmount: pricing.tier.tierDiscountAmount,
       negotiatedDiscountAmount: pricing.negotiatedDiscountAmount,
+      negotiatedDiscountPercent: pricing.negotiatedDiscountPercent,
       taxableAmount: invoice.totals.taxableAmount,
       gstAmount: roundMoney(invoice.totals.cgstAmount + invoice.totals.sgstAmount + invoice.totals.igstAmount),
       grandTotal: invoice.totals.grandTotal,

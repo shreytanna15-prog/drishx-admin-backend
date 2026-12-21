@@ -21,6 +21,13 @@ export type GroupedPickerDto =
   | {
       groupingEnabled: boolean;
       mode: "legacy_list";
+      /** Set when an ACTIVE group could not be used and the safe legacy list was served. */
+      degraded?: {
+        reason: "COLLISION" | "INSUFFICIENT_MEMBERS";
+        productId: string;
+        groupId: string;
+        messages: string[];
+      };
     }
   | {
       groupingEnabled: true;
@@ -38,7 +45,6 @@ export type GroupedPickerDto =
         cylMax: number;
         members: Array<{
           variantId: string;
-          skuCode: string;
           sphMin: number;
           sphMax: number;
           cylMin: number;
@@ -95,7 +101,17 @@ export async function getProductPowerPicker(
 
   const activeMembers = group.members.filter((m) => m.variant.isActive);
   if (activeMembers.length < 2) {
-    return { groupingEnabled: true, mode: "legacy_list" };
+    console.warn(`[sku-group-health] ${group.id} active with <2 active members; serving legacy list`);
+    return {
+      groupingEnabled: true,
+      mode: "legacy_list",
+      degraded: {
+        reason: "INSUFFICIENT_MEMBERS",
+        productId: group.productId,
+        groupId: group.id,
+        messages: ["Active group has fewer than 2 active member variants."],
+      },
+    };
   }
 
   const bounds: SkuGroupMemberBounds[] = activeMembers.map((m) => ({
@@ -110,8 +126,18 @@ export async function getProductPowerPicker(
 
   const index = buildSkuGroupCellIndex(bounds);
   if (index.collisions.length > 0) {
-    // Corrupt active group — fall back rather than sell wrong SKU
-    return { groupingEnabled: true, mode: "legacy_list" };
+    // Corrupt active group — fall back rather than sell wrong SKU, but say why.
+    console.warn(`[sku-group-health] ${group.id} has ${index.collisions.length} colliding cell(s); serving legacy list`);
+    return {
+      groupingEnabled: true,
+      mode: "legacy_list",
+      degraded: {
+        reason: "COLLISION",
+        productId: group.productId,
+        groupId: group.id,
+        messages: ["Active group has overlapping power ranges (collision)."],
+      },
+    };
   }
 
   let sphMin = Infinity;
@@ -164,7 +190,6 @@ export async function getProductPowerPicker(
       cylMax,
       members: bounds.map((m) => ({
         variantId: m.variantId,
-        skuCode: m.skuCode ?? m.variantId,
         sphMin: m.sphMin,
         sphMax: m.sphMax,
         cylMin: m.cylMin,

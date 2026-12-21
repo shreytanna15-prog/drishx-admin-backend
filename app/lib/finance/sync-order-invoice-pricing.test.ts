@@ -7,6 +7,7 @@ import {
   computeInvoiceMoneyDelta,
   invoiceMoneyDeltaIsNoop,
   invoiceStatusBlocksOrderPricingEdit,
+  orderSnapshotIsNegotiated,
 } from "./sync-order-invoice-pricing-policy";
 import { orderTotalFromPairPrice } from "@/app/lib/lens-pricing";
 import { roundMoney } from "./tax-calc";
@@ -142,6 +143,29 @@ describe("computeInvoiceMoneyDelta (C6 ledger/journal reconciliation)", () => {
     assert.equal(delta.discountAmount, 0);
     assert.equal(delta.taxableAmount, 192);
     assert.equal(delta.amount, 192);
+  });
+});
+
+describe("orderSnapshotIsNegotiated (I-13)", () => {
+  const base = {
+    unitPrice: 156.8,
+    listUnitPrice: 160,
+    negotiatedDiscountAmount: 0,
+    negotiatedDiscountPercent: null,
+    pricingModelVersion: 2,
+  };
+  it("v2 tier-only order is NOT negotiated (tier lives inside unitPrice)", () => {
+    assert.equal(orderSnapshotIsNegotiated(base), false);
+  });
+  it("any extra negotiated discount marks it negotiated", () => {
+    assert.equal(orderSnapshotIsNegotiated({ ...base, negotiatedDiscountAmount: 10 }), true);
+    assert.equal(orderSnapshotIsNegotiated({ ...base, negotiatedDiscountPercent: 5 }), true);
+  });
+  it("v1 keeps the unitPrice vs list heuristic", () => {
+    assert.equal(
+      orderSnapshotIsNegotiated({ ...base, pricingModelVersion: 1 }),
+      true
+    );
   });
 });
 

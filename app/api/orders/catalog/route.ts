@@ -10,6 +10,7 @@ import { validateOrderNotes } from "@/app/lib/order-notes";
 import { buildAuditRequestContext } from "@/app/lib/audit";
 import { placeCatalogOrder } from "@/app/lib/catalog/place-catalog-order";
 import { CatalogOrderStockError } from "@/app/lib/catalog/catalog-order-stock";
+import { CatalogPlaceSchema, validationErrorBody } from "@/app/lib/catalog/catalog-order-schemas";
 import {
   CatalogLivePolicyError,
   resolveCatalogLiveMode,
@@ -54,7 +55,18 @@ export async function POST(req: NextRequest) {
       throw flagErr;
     }
     const body = await req.json() as Record<string, unknown>;
+    const parsed = CatalogPlaceSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(validationErrorBody(parsed.error), { status: 400 });
+    }
     const negotiation = readAdminNegotiationFields(body, session.role);
+    const negotiationReason =
+      typeof body.negotiationReason === "string" ? body.negotiationReason.trim().slice(0, 300) : null;
+    const negotiationBelowCostConfirmed = body.negotiationBelowCostConfirmed === true;
+    const expectedListPairPrice =
+      typeof body.expectedListPairPrice === "number" && Number.isFinite(body.expectedListPairPrice) && body.expectedListPairPrice > 0
+        ? body.expectedListPairPrice
+        : null;
     const powerId = typeof body.lensProductPowerId === "string" ? body.lensProductPowerId.trim() : "";
     const quantity = Number(body.quantity);
     if (!powerId || !Number.isInteger(quantity) || quantity <= 0) {
@@ -100,6 +112,9 @@ export async function POST(req: NextRequest) {
       deliveryServiceId: typeof body.deliveryServiceId === "string" ? body.deliveryServiceId : null,
       notes: notes.notes,
       ...negotiation,
+      negotiationReason,
+      negotiationBelowCostConfirmed,
+      expectedListPairPrice,
       request: buildAuditRequestContext(req),
     });
     return NextResponse.json({

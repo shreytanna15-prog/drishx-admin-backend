@@ -5,13 +5,14 @@
 import { prisma } from "../prisma";
 import {
   allowedCylBySphFromIndex,
+  axisKeyFor,
   buildSkuGroupCellIndex,
-  cellKey,
   PRODUCT_SKU_GROUP_POWER_STEP,
   type SkuGroupMemberBounds,
 } from "./product-sku-group-cell-index";
 import { ProductSkuGroupError } from "./product-sku-group-errors";
 import { steppedRange } from "./lens-product-range";
+import { buildAxisAwarePreviewCells } from "./product-sku-group-preview-math";
 
 const PREVIEW_COLORS = ["#FDE68A", "#FDBA74", "#93C5FD", "#A7F3D0", "#FBCFE8", "#DDD6FE"];
 
@@ -20,6 +21,8 @@ function num(d: { toNumber?: () => number } | number): number {
 }
 
 export type PreviewCell = {
+  /** Axis this cell belongs to; null = "NA" (members without an axis). */
+  axis: number | null;
   sph: number;
   cyl: number;
   variantId: string | null;
@@ -31,8 +34,13 @@ export type SkuGroupPreview = {
   sphValues: number[];
   cylValues: number[];
   legend: { variantId: string; skuCode: string; color: string }[];
+  /** Per-axis cells (never cross-axis). */
   cells: PreviewCell[];
+  /** Distinct axes present, in index-key order ("NA" or "90" | "180" …). */
+  axes: Array<{ axis: number | null; axisKey: string; allowedCylBySph: Record<string, number[]> }>;
+  /** Legacy single map: the only axis when there is one, else the first axis. */
   allowedCylBySph: Record<string, number[]>;
+  allowedCylBySphByAxis: Record<string, Record<string, number[]>>;
   collisions: ReturnType<typeof buildSkuGroupCellIndex>["collisions"];
 };
 
@@ -66,7 +74,9 @@ export async function previewProductSkuGroup(
       cylValues: [],
       legend: [],
       cells: [],
+      axes: [],
       allowedCylBySph: {},
+      allowedCylBySphByAxis: {},
       collisions: [],
     };
   }
@@ -96,7 +106,6 @@ export async function previewProductSkuGroup(
   }));
 
   const index = buildSkuGroupCellIndex(members);
-  const collisionByKey = new Map(index.collisions.map((c) => [c.key, c]));
 
   let sphMin = Infinity;
   let sphMax = -Infinity;
@@ -118,52 +127,30 @@ export async function previewProductSkuGroup(
     color: PREVIEW_COLORS[i % PREVIEW_COLORS.length]!,
   }));
 
-  const cells: PreviewCell[] = [];
-  for (const sph of sphValues) {
-    for (const cyl of cylValues) {
-      const key = cellKey("NA", sph, cyl);
-      // Prefer NA axis for V1 preview; also check numbered axes if present
-      let collision = collisionByKey.get(key);
-      let owner = index.map.get(key);
-      if (!collision && !owner) {
-        for (const [ck, c] of collisionByKey) {
-          if (ck.endsWith(`|${sph.toFixed(2)}|${cyl.toFixed(2)}`)) {
-            collision = c;
-            break;
-          }
-        }
-        if (!owner) {
-          for (const [mk, vid] of index.map) {
-            if (mk.endsWith(`|${sph.toFixed(2)}|${cyl.toFixed(2)}`)) {
-              owner = vid;
-              break;
-            }
-          }
-        }
-      }
-
-      if (collision) {
-        cells.push({
-          sph,
-          cyl,
-          variantId: null,
-          status: "collision",
-          skuCodes: collision.skuCodes,
-        });
-      } else if (owner) {
-        cells.push({ sph, cyl, variantId: owner, status: "ok" });
-      } else {
-        cells.push({ sph, cyl, variantId: null, status: "empty" });
-      }
-    }
+  const axisKeys = [...new Set(members.map((m) => axisKeyFor(m.axis)))].sort(
+    (a, b) => (a === "NA" ? -1 : b === "NA" ? 1 : Number(a) - Number(b))
+  );
+  const allowedCylBySphByAxis: Record<string, Record<string, number[]>> = {};
+  for (const axisKey of axisKeys) {
+    allowedCylBySphByAxis[axisKey] = allowedCylBySphFromIndex(index, axisKey);
   }
+  const cells: PreviewCell[] = buildAxisAwarePreviewCells(index, sphValues, cylValues, axisKeys);
+
+  const axes = axisKeys.map((axisKey) => ({
+    axis: axisKey === "NA" ? null : Number(axisKey),
+    axisKey,
+    allowedCylBySph: allowedCylBySphByAxis[axisKey]!,
+  }));
 
   return {
     sphValues,
     cylValues,
     legend,
     cells,
-    allowedCylBySph: allowedCylBySphFromIndex(index, "NA"),
+    axes,
+    // Legacy field: the only axis when single-axis, else the first axis's map.
+    allowedCylBySph: axes[0]?.allowedCylBySph ?? {},
+    allowedCylBySphByAxis,
     collisions: index.collisions,
   };
 }

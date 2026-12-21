@@ -1098,7 +1098,7 @@ export type AdminGroupedPickerDto =
     };
 
 export type AdminResolveSelectionResult = {
-  lensProductPowerId: string;
+  lensProductPowerId: string | null;
   variantId: string;
   groupId: string;
   sellingPrice: number;
@@ -1106,7 +1106,8 @@ export type AdminResolveSelectionResult = {
   sph: number;
   cyl: number;
   axis: number | null;
-  skuCode: string;
+  addition: number | null;
+  eye: string | null;
   name: string;
 };
 
@@ -1142,6 +1143,10 @@ export async function createAdminCatalogStockOrder(body: {
   checkoutBatchId?: string;
   unitPrice?: number;
   negotiatedDiscountAmount?: number;
+  negotiatedDiscountPercent?: number;
+  negotiationReason?: string;
+  negotiationBelowCostConfirmed?: boolean;
+  expectedListPairPrice?: number;
 }): Promise<{ order: { id: string }; needsProcurement?: boolean }> {
   return adminFetch("/api/orders/catalog", {
     method: "POST",
@@ -1163,6 +1168,7 @@ export type AdminCartPriceQuote = {
     gross: number;
     tierDiscountAmount: number;
     negotiatedDiscountAmount: number;
+    negotiatedDiscountPercent: number | null;
     taxableAmount: number;
     gstAmount: number;
     grandTotal: number;
@@ -1175,7 +1181,7 @@ export type AdminCartPriceQuote = {
 
 export function quoteAdminCatalogCart(input: {
   customerId: string;
-  lines: Array<{ powerId: string; quantity: number; pairUnitPrice?: number; negotiatedDiscountAmount?: number }>;
+  lines: Array<{ powerId: string; quantity: number; pairUnitPrice?: number; negotiatedDiscountAmount?: number; negotiatedDiscountPercent?: number }>;
 }) {
   return adminFetch<AdminCartPriceQuote>("/api/orders/catalog/quote", {
     method: "POST", body: JSON.stringify(input),

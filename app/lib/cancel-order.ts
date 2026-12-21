@@ -3,7 +3,7 @@ import { restorePickedStock } from "@/app/lib/order-inventory";
 import { cancelUnallocatedOrderDemand } from "@/app/lib/procurement-requests";
 import { voidTransaction } from "@/app/lib/audit-query";
 import { reverseRedemption } from "@/app/lib/loyalty/redeem";
-import { voidUnpaidInvoiceOnOrderCancel } from "@/app/lib/finance/void-unpaid-invoice";
+import { voidUnpaidInvoiceOnOrderCancel, assertOrderInvoiceAllowsCancellation, OrderInvoiceCancellationError } from "@/app/lib/finance/void-unpaid-invoice";
 import {
   AuditAction, AuditModule, ReasonCode, actorFromSession,
   recordAuditEvent, singleChange, type AuditRequestContext,
@@ -27,6 +27,11 @@ export async function cancelOrderInTransaction(input: {
   if (order.status === OrderStatus.CANCELLED) {
     throw new CatalogOrderStockError("Order is already cancelled.", 409, "ORDER_CANCELLED");
   }
+  // Lock the invoice row and gate BEFORE the first side effect (I-17): a payment
+  // landing concurrently waits on this lock and then sees the cancelled state.
+  await tx.$queryRaw`SELECT "id" FROM "Invoice" WHERE "orderId" = ${orderId} FOR UPDATE`;
+  const invoiceGate = await assertOrderInvoiceAllowsCancellation(orderId, tx);
+  if (!invoiceGate.ok) throw new OrderInvoiceCancellationError(invoiceGate.error);
   await restorePickedStock(order, {
     actorUserId: session.userId, orderId, request: input.request,
   }, tx);

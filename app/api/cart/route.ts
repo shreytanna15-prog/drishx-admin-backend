@@ -216,7 +216,7 @@ export async function POST(req: NextRequest) {
     if (
       !lensType ||
       !cartLineKey ||
-      !Number.isFinite(quantity) ||
+      !Number.isInteger(quantity) ||
       quantity < 1 ||
       (!powerId && !lensId)
     ) {
@@ -257,7 +257,7 @@ export async function POST(req: NextRequest) {
       lensType,
       lensId: lensId || null,
       cartLineKey,
-      quantity: Math.max(1, Math.round(quantity)),
+      quantity,
       unitPrice,
       lineType,
       lensProductPowerId: powerId || null,

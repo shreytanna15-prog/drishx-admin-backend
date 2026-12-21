@@ -9,7 +9,8 @@ import { createOriginalPowerVersion } from "@/app/lib/alternate-power-workflow";
 import { createInvoiceFromOrder } from "@/app/lib/finance/create-invoice-from-order";
 import { assertHardCreditAtCheckout } from "@/app/lib/finance/credit-limit";
 import { resolveCustomerPricingTier } from "@/app/lib/finance/pricing-tier";
-import { computeNegotiatedOrderLine, NegotiatedPriceError } from "@/app/lib/finance/negotiate-line-math";
+import { computeNegotiatedOrderLine, NegotiatedPriceError, ORDER_PRICING_MODEL_V2 } from "@/app/lib/finance/negotiate-line-math";
+import { roundMoney } from "@/app/lib/finance/tax-calc";
 import { assertAdminNegotiationAllowed } from "@/app/lib/finance/admin-order-negotiate-feature-flags";
 import { orderTotalFromPairPrice } from "@/app/lib/lens-pricing";
 import { resolveCheckoutRedemption, applyOrderRedemption } from "@/app/lib/loyalty/redeem";
@@ -42,6 +43,10 @@ export async function placeCatalogOrder(input: {
   pairUnitPrice?: number | null;
   negotiatedDiscountAmount?: number | null;
   negotiatedDiscountPercent?: number | null;
+  negotiationReason?: string | null;
+  negotiationBelowCostConfirmed?: boolean;
+  /** List pair price the admin quote displayed; when echoed, drift inside the tx → 409. */
+  expectedListPairPrice?: number | null;
   request?: AuditRequestContext | null;
   /** Wholesale matrix cells use the same atomic LIVE stock path, one order per cell. */
   lineType?: "WHOLESALE";
@@ -56,6 +61,14 @@ export async function placeCatalogOrder(input: {
     throw new NegotiatedPriceError("Wholesale negotiation is not part of Finance V1.");
   }
   assertAdminNegotiationAllowed(input.actorRole, requestedNegotiation);
+  const negotiationReason = input.negotiationReason?.trim().slice(0, 300) || null;
+  if (requestedNegotiation && !negotiationReason) {
+    throw new NegotiatedPriceError(
+      "A reason is required for a negotiated price.",
+      "NEGOTIATION_REASON_REQUIRED",
+      400
+    );
+  }
   const quote = await prisma.lensProductPower.findUnique({
     where: { id: input.powerId },
     select: { lensProductVariant: { select: { sellingPrice: true } } },
@@ -85,8 +98,6 @@ export async function placeCatalogOrder(input: {
     select: { id: true, name: true, businessName: true, email: true, accountAction: true, creditAllowed: true, creditLimit: true },
   });
   if (!customer) throw new CatalogOrderStockError("Customer not found.", 404, "CUSTOMER_NOT_FOUND");
-  const credit = await assertHardCreditAtCheckout(customer, quoted.taxableBeforeLoyalty);
-  if (!credit.ok) throw new CatalogOrderStockError(credit.message, 403, "CREDIT_LIMIT");
   const batchId = input.checkoutBatchId?.trim().slice(0, 64) || null;
   const assigneeId = await resolveOrderAssigneeId({ checkoutBatchId: batchId });
   const cutoff = await dispatchSlotForNow();
@@ -103,28 +114,63 @@ export async function placeCatalogOrder(input: {
   const customerLabel = customer.businessName?.trim() || customer.name?.trim() || customer.email || "A customer";
 
   const created = await prisma.$transaction(async (tx) => {
+    // Serialize credit checks per customer, then read authoritative values (I-16).
+    await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${input.customerId} FOR UPDATE`;
+    const lockedCustomer = await tx.user.findUnique({
+      where: { id: input.customerId },
+      select: { id: true, accountAction: true, creditAllowed: true, creditLimit: true },
+    });
+    if (!lockedCustomer) {
+      throw new CatalogOrderStockError("Customer not found.", 404, "CUSTOMER_NOT_FOUND");
+    }
     const { leaf, available, reservedQuantity } = await calculateCatalogReservation(
       tx, input.powerId, input.quantity, input.live
     );
     const lensType = FAMILY_LENS_TYPE[leaf.lensProductVariant.product.family.code];
     if (!lensType) throw new CatalogOrderStockError("Unsupported catalog family.", 400, "FAMILY_UNSUPPORTED");
     const price = Number(leaf.lensProductVariant.sellingPrice);
-    if (!(price > 0) || price !== Number(quote.lensProductVariant.sellingPrice)) {
-      throw new CatalogOrderStockError("Catalog price changed. Review the order and retry.", 409, "PRICE_CHANGED");
+    if (!(price > 0)) {
+      throw new CatalogOrderStockError("A priced catalog power is required.", 400, "POWER_NOT_PRICED");
     }
-    // Wholesale remains on its existing money path. Active groups have one
-    // list price equal to their member variant prices; both are checked here.
+    // Single list-price rule (I-10): active group price if present, else variant price.
+    // A group/variant price mismatch is data drift, not a dead order.
     const skuGroupSnap = input.lineType === "WHOLESALE"
       ? null : await resolveOrderSkuGroupSnapshot(leaf.id, tx);
     const listPairPrice = skuGroupSnap?.listPairPrice ?? price;
-    if (!(listPairPrice > 0) || listPairPrice !== price) {
-      throw new CatalogOrderStockError("Catalog group price changed. Review the order and retry.", 409, "PRICE_CHANGED");
+    if (!(listPairPrice > 0)) {
+      throw new CatalogOrderStockError("Catalog list price is invalid.", 409, "PRICE_CHANGED");
+    }
+    if (skuGroupSnap?.listPairPrice != null && skuGroupSnap.listPairPrice !== price) {
+      console.warn(
+        `[catalog-price-drift] group ${skuGroupSnap.productSkuGroupId} list ${skuGroupSnap.listPairPrice} != variant ${price} (power ${leaf.id})`
+      );
+    }
+    // Mid-flight drift check against what the admin quote displayed, when echoed.
+    if (
+      input.expectedListPairPrice != null &&
+      roundMoney(Number(input.expectedListPairPrice)) !== roundMoney(listPairPrice)
+    ) {
+      throw new CatalogOrderStockError("Catalog price changed. Review the order and retry.", 409, "PRICE_CHANGED");
     }
     const pricing = computeNegotiatedOrderLine({
       listPairPrice, pairUnitPrice: input.pairUnitPrice, pieceQuantity: input.quantity,
       tier: tierDefinition, discountAmount: input.negotiatedDiscountAmount,
       discountPercent: input.negotiatedDiscountPercent,
     });
+    // D7: below-cost gate for negotiated lines only (warn + confirm + audit).
+    const purchasePrice = Number(leaf.lensProductVariant.purchasePrice ?? 0);
+    const netPerPair = pricing.taxableBeforeLoyalty / (input.quantity / 2);
+    const belowCost = requestedNegotiation && purchasePrice > 0 && netPerPair < purchasePrice;
+    if (belowCost && input.negotiationBelowCostConfirmed !== true) {
+      throw new NegotiatedPriceError(
+        "This price is below purchase cost. Confirm to proceed.",
+        "BELOW_COST_CONFIRM_REQUIRED",
+        409
+      );
+    }
+    // Hard credit gate inside the tx, after the per-customer lock (I-16).
+    const credit = await assertHardCreditAtCheckout(lockedCustomer, pricing.taxableBeforeLoyalty, tx);
+    if (!credit.ok) throw new CatalogOrderStockError(credit.message, 403, "CREDIT_LIMIT");
     const needsProcurement = reservedQuantity < input.quantity;
     const redemption = await resolveCheckoutRedemption({
       customerId: input.customerId,
@@ -163,6 +209,7 @@ export async function placeCatalogOrder(input: {
         negotiatedDiscountPercent: input.lineType === "WHOLESALE" ? null : pricing.negotiatedDiscountPercent,
         tierCode: pricing.tier.tierCode, tierDiscountPercent: pricing.tier.tierDiscountPercent,
         tierDiscountAmount: pricing.tier.tierDiscountAmount,
+        pricingModelVersion: input.lineType === "WHOLESALE" ? 1 : ORDER_PRICING_MODEL_V2,
         sph: leaf.sph, cyl: leaf.cyl, axis: leaf.lensProductVariant.axis,
         add: leaf.lensProductVariant.addition?.value ?? null, eye: leaf.lensProductVariant.eye,
         status: needsProcurement ? OrderStatus.AWAITING_PROCUREMENT : OrderStatus.PENDING,
@@ -230,7 +277,19 @@ export async function placeCatalogOrder(input: {
       action: AuditAction.ORDER_CREATED, module: AuditModule.ORDER,
       entityType: "Order", entityId: order.id, actor: auditActor,
       request: input.request ?? null,
-      context: { orderNumber, lensProductPowerId: leaf.id, quantity: input.quantity, reservedQuantity },
+      context: {
+        orderNumber, lensProductPowerId: leaf.id, quantity: input.quantity, reservedQuantity,
+        listUnitPrice: pricing.listPairPrice,
+        unitPrice: pricing.pairUnitPrice,
+        tierCode: pricing.tier.tierCode,
+        tierDiscountAmount: pricing.tier.tierDiscountAmount,
+        negotiatedDiscountAmount: pricing.negotiatedDiscountAmount,
+        negotiatedDiscountPercent: pricing.negotiatedDiscountPercent,
+        negotiationReason,
+        belowCost,
+        groupId: skuGroupSnap?.productSkuGroupId ?? null,
+        groupLabel: skuGroupSnap?.productSkuGroupLabel ?? null,
+      },
       relatedRefs: { transactionId: transaction.id },
       activityMessage: message,
     });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { calculateInvoiceTotals, calculateTaxLine, roundMoney } from "./tax-calc";
+import { calculateInvoiceTotals, calculateTaxLine, roundMoney, TaxCalcError } from "./tax-calc";
 
 describe("tax-calc", () => {
   it("rounds money to paise", () => {
@@ -36,5 +36,16 @@ describe("tax-calc", () => {
     );
     assert.equal(totals.taxableAmount, totals.lines[0]!.taxableAmount);
     assert.equal(totals.grandTotal, totals.lines[0]!.lineTotal);
+  });
+
+  it("throws instead of silently clamping a negative taxable amount", () => {
+    assert.throws(
+      () =>
+        calculateTaxLine(
+          { quantity: 1, unitPrice: 100, discountAmount: 101, gstRatePercent: 5 },
+          false
+        ),
+      TaxCalcError
+    );
   });
 });

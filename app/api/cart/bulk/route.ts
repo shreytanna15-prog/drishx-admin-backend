@@ -8,6 +8,7 @@ import {
   bulkUpsertCartReservations,
   type UpsertCartReservationInput,
 } from "../../../lib/cart-reservations";
+import { assertLegacySelfServeAllowed } from "../../../lib/catalog/catalog-order-feature-flags";
 
 const CART_SUPPORTED_LENS_TYPES: LensType[] = [
   LensType.SINGLE_VISION,
@@ -43,7 +44,8 @@ function familyToLensType(code: string): LensType | null {
 
 async function parseBulkLine(
   raw: unknown,
-  actingUserId: string
+  actingUserId: string,
+  actorRole: string
 ): Promise<
   | { ok: true; line: UpsertCartReservationInput }
   | { ok: false; error: string; code?: string; status?: number }
@@ -62,7 +64,7 @@ async function parseBulkLine(
   const quantity = Number(line.quantity);
   const lineType = parseCartLineType(line.lineType) ?? CartLineType.RETAIL;
 
-  if (!cartLineKey || !Number.isFinite(quantity) || quantity < 1) {
+  if (!cartLineKey || !Number.isInteger(quantity) || quantity < 1) {
     return {
       ok: false,
       error:
@@ -108,7 +110,7 @@ async function parseBulkLine(
         lensType: mappedType,
         lensId: null,
         cartLineKey,
-        quantity: Math.max(1, Math.round(quantity)),
+        quantity,
         unitPrice,
         lineType,
         lensProductPowerId: powerId,
@@ -144,6 +146,17 @@ async function parseBulkLine(
     return { ok: false, error: "Unsupported lens type for cart." };
   }
 
+  try {
+    assertLegacySelfServeAllowed(actorRole, "cart");
+  } catch (err) {
+    return {
+      ok: false,
+      error: (err as Error).message,
+      code: (err as { code?: string }).code,
+      status: (err as { status?: number }).status,
+    };
+  }
+
   return {
     ok: true,
     line: {
@@ -151,7 +164,7 @@ async function parseBulkLine(
       lensType,
       lensId,
       cartLineKey,
-      quantity: Math.max(1, Math.round(quantity)),
+      quantity,
       unitPrice,
       lineType,
       sph: line.sph !== undefined && line.sph !== null ? Number(line.sph) : null,
@@ -213,7 +226,7 @@ export async function POST(req: NextRequest) {
 
     const lines: UpsertCartReservationInput[] = [];
     for (const raw of rawLines) {
-      const parsed = await parseBulkLine(raw, actingUserId);
+      const parsed = await parseBulkLine(raw, actingUserId, session.role);
       if (!parsed.ok) {
         return NextResponse.json(
           { error: parsed.error, code: parsed.code },

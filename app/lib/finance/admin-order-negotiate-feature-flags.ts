@@ -5,9 +5,13 @@ export class AdminNegotiationError extends Error {
   }
 }
 
-/** Enable only after grouping and Finance V1 staging acceptance. */
+/**
+ * Negotiation is ON by default (product decision D3, 2026-12-19): there is no
+ * on/off button in the UI. `ADMIN_ORDER_NEGOTIATE=0` exists only as a hidden
+ * emergency rollback via server env (requires restart), never as a user toggle.
+ */
 export function isAdminOrderNegotiationEnabled(): boolean {
-  const raw = (process.env.ADMIN_ORDER_NEGOTIATE ?? "0").trim().toLowerCase();
+  const raw = (process.env.ADMIN_ORDER_NEGOTIATE ?? "1").trim().toLowerCase();
   return raw === "1" || raw === "true" || raw === "on" || raw === "yes";
 }
 

@@ -15,6 +15,7 @@ import {
   type SkuGroupPreview,
 } from "@/app/lib/admin-lens-catalog";
 import { SkuChip } from "@/components/catalog/sku-chip";
+import { moveMember } from "@/app/lib/catalog/move-member";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -63,6 +64,7 @@ export function ProductSkuGroupSection({
   const [primaryId, setPrimaryId] = useState<string | null>(null);
   const [preview, setPreview] = useState<SkuGroupPreview | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewAxisKey, setPreviewAxisKey] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -368,6 +370,38 @@ export function ProductSkuGroupSection({
             })
           )}
         </ul>
+
+        {memberIds.length > 1 ? (
+          <div className="mt-4">
+            <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-(--brand-label)">
+              Member order (saved as sortOrder)
+            </h3>
+            <ol className="divide-y divide-(--brand-card-border) rounded-xl border border-(--brand-card-border)">
+              {memberIds.map((id, i) => {
+                const v = variants.find((x) => x.id === id);
+                const label = v?.skuCode ?? id;
+                return (
+                  <li key={id} className="flex items-center gap-2 px-3 py-1.5">
+                    <span className="w-5 text-xs tabular-nums text-(--brand-text-muted)">{i + 1}.</span>
+                    <span className="min-w-0 flex-1 truncate text-sm">
+                      {v ? (<><SkuChip sku={v.skuCode} /> {v.name}</>) : id}
+                    </span>
+                    <Button type="button" size="sm" variant="outline" className="h-7 w-7 rounded-md p-0"
+                      aria-label={`Move ${label} up`} disabled={i === 0}
+                      onClick={() => setMemberIds((prev) => moveMember(prev, i, -1))}>
+                      ↑
+                    </Button>
+                    <Button type="button" size="sm" variant="outline" className="h-7 w-7 rounded-md p-0"
+                      aria-label={`Move ${label} down`} disabled={i === memberIds.length - 1}
+                      onClick={() => setMemberIds((prev) => moveMember(prev, i, 1))}>
+                      ↓
+                    </Button>
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+        ) : null}
       </div>
 
       <div className="mt-4 flex flex-wrap gap-2">
@@ -429,6 +463,28 @@ export function ProductSkuGroupSection({
           <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-(--brand-label)">
             Preview — legal cells by member
           </h3>
+          {preview.axes.length > 1 ? (
+            <div className="mb-3 flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="text-(--brand-text-muted)">Axis:</span>
+              {preview.axes.map((a) => {
+                const active = (previewAxisKey ?? preview.axes[0]!.axisKey) === a.axisKey;
+                return (
+                  <button
+                    key={a.axisKey}
+                    type="button"
+                    onClick={() => setPreviewAxisKey(a.axisKey)}
+                    className={`rounded-full border px-2.5 py-0.5 font-semibold ${
+                      active
+                        ? "border-(--brand-primary) bg-(--brand-primary) text-(--brand-primary-text)"
+                        : "border-(--brand-card-border) text-(--brand-text-muted)"
+                    }`}
+                  >
+                    {a.axis === null ? "No axis" : `${a.axis}°`}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
           <div className="mb-3 flex flex-wrap gap-3 text-xs">
             {preview.legend.map((l) => (
               <span key={l.variantId} className="inline-flex items-center gap-1.5">
@@ -464,8 +520,12 @@ export function ProductSkuGroupSection({
                     {sph.toFixed(2)}
                   </th>
                   {preview.cylValues.map((cyl) => {
+                    const activeAxisKey = previewAxisKey ?? preview.axes[0]?.axisKey ?? "NA";
                     const cell = preview.cells.find(
-                      (c) => c.sph === sph && c.cyl === cyl
+                      (c) =>
+                        c.sph === sph &&
+                        c.cyl === cyl &&
+                        (c.axis === null ? "NA" : String(c.axis)) === activeAxisKey
                     );
                     let bg = "transparent";
                     if (cell?.status === "collision") bg = "rgba(248,113,113,0.7)";

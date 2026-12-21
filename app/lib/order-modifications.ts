@@ -1,7 +1,7 @@
 import { OrderModificationStatus, OrderStatus } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import { cancelOrderInTransaction } from "@/app/lib/cancel-order";
-import { assertOrderInvoiceAllowsCancellation } from "@/app/lib/finance/void-unpaid-invoice";
+import { OrderInvoiceCancellationError } from "@/app/lib/finance/void-unpaid-invoice";
 import { logOrderActivity } from "@/app/lib/order-activity";
 import {
   AuditAction, AuditModule, actorFromSession, recordAuditEvent,
@@ -70,10 +70,6 @@ export async function decideOrderModification(input: {
   const decisionReason = input.reason.trim();
   if (!decisionReason || decisionReason.length > 500) {
     throw new CatalogOrderStockError("A decision reason is required.", 400, "REASON_REQUIRED");
-  }
-  if (input.approve) {
-    const gate = await assertOrderInvoiceAllowsCancellation(input.orderId);
-    if (!gate.ok) throw new CatalogOrderStockError(gate.error, 409, "INVOICE_BLOCKED");
   }
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT "id" FROM "OrderModificationRequest" WHERE "id" = ${input.requestId} FOR UPDATE`;

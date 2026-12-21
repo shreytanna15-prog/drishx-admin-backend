@@ -165,11 +165,14 @@ export function AdminCreateOrderPanel() {
     quantity: line.quantity,
     pairUnitPrice: line.pairUnitPriceInput === undefined ? undefined : Number(line.pairUnitPriceInput),
     negotiatedDiscountAmount: line.negotiatedDiscountInput === undefined ? undefined : Number(line.negotiatedDiscountInput),
+    negotiatedDiscountPercent: line.negotiatedDiscountPercentInput === undefined ? undefined : Number(line.negotiatedDiscountPercentInput),
   }));
   const quoteInputsValid = quoteLines.every((line) =>
     (line.pairUnitPrice === undefined || (Number.isFinite(line.pairUnitPrice) && line.pairUnitPrice > 0)) &&
     (line.negotiatedDiscountAmount === undefined ||
-      (Number.isFinite(line.negotiatedDiscountAmount) && line.negotiatedDiscountAmount >= 0))
+      (Number.isFinite(line.negotiatedDiscountAmount) && line.negotiatedDiscountAmount >= 0)) &&
+    (line.negotiatedDiscountPercent === undefined ||
+      (Number.isFinite(line.negotiatedDiscountPercent) && line.negotiatedDiscountPercent >= 0 && line.negotiatedDiscountPercent <= 100))
   );
   const {
     data: cartQuote, loading: quoteLoading, refreshing: quoteRefreshing,
@@ -180,6 +183,12 @@ export function AdminCreateOrderPanel() {
   }, negotiationEnabled && quoteInputsValid);
   const quoteReady = cartQuote?.requestKey ===
     `${activeTab.customer?.id ?? ""}:${JSON.stringify(quoteLines)}`;
+  const hasNegotiatedLine = activeTab.lines.some((line) =>
+    line.pairUnitPriceInput !== undefined ||
+    line.negotiatedDiscountInput !== undefined ||
+    line.negotiatedDiscountPercentInput !== undefined
+  );
+  const belowCostInQuote = Boolean(cartQuote?.items.some((item) => item.belowCost));
 
   const [lensSearch, setLensSearch] = useState("");
   const [lensHits, setLensHits] = useState<CatalogPowerHit[]>([]);
@@ -348,10 +357,20 @@ export function AdminCreateOrderPanel() {
     );
   }
 
-  function editCartLinePrice(powerId: string, patch: { pairUnitPriceInput?: string; negotiatedDiscountInput?: string }) {
+  function editCartLinePrice(
+    powerId: string,
+    patch: { pairUnitPriceInput?: string; negotiatedDiscountInput?: string; negotiatedDiscountPercentInput?: string }
+  ) {
     setSession((current) => patchTab(current, activeTab.id, (tab) => ({
       ...tab,
-      lines: tab.lines.map((line) => line.powerId === powerId ? { ...line, ...patch } : line),
+      lines: tab.lines.map((line) => {
+        if (line.powerId !== powerId) return line;
+        const next = { ...line, ...patch };
+        // Amount and percent are alternatives: editing one clears the other.
+        if (patch.negotiatedDiscountInput !== undefined) next.negotiatedDiscountPercentInput = undefined;
+        if (patch.negotiatedDiscountPercentInput !== undefined) next.negotiatedDiscountInput = undefined;
+        return next;
+      }),
     })));
   }
 
@@ -378,6 +397,14 @@ export function AdminCreateOrderPanel() {
       setSubmitError("Review the pair price and discount on each line, then wait for the updated total.");
       return;
     }
+    if (negotiationEnabled && hasNegotiatedLine && !(activeTab.negotiationReason ?? "").trim()) {
+      setSubmitError("Enter a reason for the negotiated price.");
+      return;
+    }
+    if (negotiationEnabled && belowCostInQuote && !activeTab.belowCostConfirmed) {
+      setSubmitError("Confirm that you understand the below-cost line before placing.");
+      return;
+    }
     placeLockRef.current = true;
     setPlacing(true);
     setSubmitError(null);
@@ -402,6 +429,15 @@ export function AdminCreateOrderPanel() {
           ...(negotiationEnabled ? {
             ...(line.pairUnitPriceInput !== undefined ? { unitPrice: Number(line.pairUnitPriceInput) } : {}),
             ...(line.negotiatedDiscountInput !== undefined ? { negotiatedDiscountAmount: Number(line.negotiatedDiscountInput) } : {}),
+            ...(line.negotiatedDiscountPercentInput !== undefined ? { negotiatedDiscountPercent: Number(line.negotiatedDiscountPercentInput) } : {}),
+            ...(hasNegotiatedLine ? {
+              negotiationReason: (activeTab.negotiationReason ?? "").trim(),
+              ...(belowCostInQuote ? { negotiationBelowCostConfirmed: activeTab.belowCostConfirmed === true } : {}),
+            } : {}),
+            ...(() => {
+              const quotedList = cartQuote?.items.find((item) => item.powerId === line.powerId)?.listPairPrice;
+              return quotedList !== undefined ? { expectedListPairPrice: quotedList } : {};
+            })(),
           } : {}),
         });
         successCount += 1;
@@ -883,25 +919,34 @@ export function AdminCreateOrderPanel() {
                      )}
                    </div>
                    {negotiationEnabled ? (
-                     <div className="mt-2 grid grid-cols-2 gap-2">
+                     <div className="mt-2 grid grid-cols-3 gap-2">
                        <label className="text-xs font-semibold text-(--brand-label)">
-                         Unit / pair (pre-tier)
+                         Unit / pair (final after tier)
                          <Input type="number" min="0.01" step="0.01"
-                           value={line.pairUnitPriceInput ?? String(quoteReady ? (cartQuote?.items.find((item) => item.powerId === line.powerId)?.listPairPrice ?? line.power.price) : line.power.price)}
+                           value={line.pairUnitPriceInput ?? String(quoteReady ? (cartQuote?.items.find((item) => item.powerId === line.powerId)?.pairUnitPrice ?? line.power.price) : line.power.price)}
                            onChange={(event) => editCartLinePrice(line.powerId, { pairUnitPriceInput: event.target.value })}
                            className="mt-1 h-9 border-(--brand-input-border) bg-(--brand-input-bg)" />
                        </label>
                        <label className="text-xs font-semibold text-(--brand-label)">
                          Extra discount (₹)
                          <Input type="number" min="0" step="0.01"
-                           value={line.negotiatedDiscountInput ?? "0"}
+                           value={line.negotiatedDiscountInput ?? ""}
+                           placeholder="0"
                            onChange={(event) => editCartLinePrice(line.powerId, { negotiatedDiscountInput: event.target.value })}
+                           className="mt-1 h-9 border-(--brand-input-border) bg-(--brand-input-bg)" />
+                       </label>
+                       <label className="text-xs font-semibold text-(--brand-label)">
+                         Extra discount (%)
+                         <Input type="number" min="0" max="100" step="0.01"
+                           value={line.negotiatedDiscountPercentInput ?? ""}
+                           placeholder="—"
+                           onChange={(event) => editCartLinePrice(line.powerId, { negotiatedDiscountPercentInput: event.target.value })}
                            className="mt-1 h-9 border-(--brand-input-border) bg-(--brand-input-bg)" />
                        </label>
                        {quoteReady && cartQuote?.items.find((item) => item.powerId === line.powerId) ? (() => {
                          const row = cartQuote.items.find((item) => item.powerId === line.powerId)!;
-                         return <p className="col-span-2 text-xs text-(--brand-text-muted)">
-                           List {formatMoney(row.listPairPrice)}/pair · Tier -{formatMoney(row.tierDiscountAmount)} · GST {formatMoney(row.gstAmount)} · Total {formatMoney(row.grandTotal)}
+                         return <p className="col-span-3 text-xs text-(--brand-text-muted)">
+                           List {formatMoney(row.listPairPrice)}/pair · Tier -{formatMoney(row.tierDiscountAmount)} · Extra -{formatMoney(row.negotiatedDiscountAmount)}{row.negotiatedDiscountPercent !== null ? ` (${row.negotiatedDiscountPercent}%)` : ""} · GST {formatMoney(row.gstAmount)} · Total {formatMoney(row.grandTotal)}
                            {row.belowCost ? <span className="ml-1 text-(--brand-danger)">Below purchase cost</span> : null}
                          </p>;
                        })() : null}
@@ -924,9 +969,28 @@ export function AdminCreateOrderPanel() {
              {negotiationEnabled && quoteError ? <p role="alert" className="text-xs text-(--brand-danger)">{quoteError.message}</p> : null}
              {negotiationEnabled && cartQuote?.taxIncomplete ? <p className="text-xs text-(--brand-label)">GST uses the company default until a product tax mapping is configured.</p> : null}
           </div>
+          {negotiationEnabled && hasNegotiatedLine ? (
+            <div className="space-y-2 border-t border-(--brand-card-border) pt-3">
+              <label className="block text-xs font-semibold text-(--brand-label)">
+                Reason for negotiated price
+                <Input maxLength={300} value={activeTab.negotiationReason ?? ""}
+                  placeholder="e.g. Repeat customer, bundle deal"
+                  onChange={(event) => setSession((s) => patchTab(s, activeTab.id, { negotiationReason: event.target.value }))}
+                  className="mt-1 h-9 border-(--brand-input-border) bg-(--brand-input-bg)" />
+              </label>
+              {belowCostInQuote ? (
+                <label className="flex items-start gap-2 text-xs font-semibold text-(--brand-danger)">
+                  <input type="checkbox" checked={activeTab.belowCostConfirmed === true}
+                    onChange={(event) => setSession((s) => patchTab(s, activeTab.id, { belowCostConfirmed: event.target.checked }))}
+                    className="mt-0.5" />
+                  I understand this line sells below purchase cost.
+                </label>
+              ) : null}
+            </div>
+          ) : null}
           <Button
             type="button"
-             disabled={placing || activeTab.lines.length === 0 || (negotiationEnabled && (!quoteInputsValid || !quoteReady || quoteLoading || quoteRefreshing || Boolean(quoteError)))}
+             disabled={placing || activeTab.lines.length === 0 || (negotiationEnabled && (!quoteInputsValid || !quoteReady || quoteLoading || quoteRefreshing || Boolean(quoteError) || (hasNegotiatedLine && !(activeTab.negotiationReason ?? "").trim()) || (belowCostInQuote && !activeTab.belowCostConfirmed)))}
             className="h-11 w-full rounded-xl bg-(--brand-primary) font-extrabold text-(--brand-primary-text)"
             onClick={() => void placeCatalogBatch()}
           >

@@ -4,6 +4,7 @@ export type FinancePartyInvoice = {
   id: string;
   invoiceNumber: string;
   issuedAt: string | null;
+  dueDate: string | null;
   amount: number;
   amountOutstanding: number;
   status: string;
@@ -31,6 +32,10 @@ export type FinancePartyPage = {
   outstanding: number;
   creditLimit: number | null;
   creditAllowed: boolean;
+  /** creditLimit − outstanding (null when no limit is set). */
+  availableCredit: number | null;
+  /** Account is credit-suspended / not allowed right now. */
+  onHold: boolean;
   invoices: FinancePartyInvoice[];
   payments: Array<{ id: string; paymentNumber: string; amount: number; paidAt: string; mode: string }>;
   claims: Array<{ id: string; amount: number; status: string; reference: string | null; createdAt: string }>;

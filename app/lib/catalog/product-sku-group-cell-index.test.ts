@@ -102,4 +102,22 @@ describe("buildSkuGroupCellIndex", () => {
     const allowed = allowedCylBySphFromIndex(index);
     assert.deepEqual(allowed["1.00"], [0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]);
   });
+
+  it("tiles minus-sign SPH/CYL ranges without collisions (A18)", () => {
+    const index = buildSkuGroupCellIndex([
+      { variantId: "neg1", skuCode: "MN-1", sphMin: -4, sphMax: -1, cylMin: -3, cylMax: -0.5 },
+      { variantId: "neg2", skuCode: "MN-2", sphMin: -0.75, sphMax: 0, cylMin: -3, cylMax: -0.5 },
+    ]);
+    assert.equal(index.collisions.length, 0);
+    assert.equal(index.map.get(cellKey("NA", -2, -1)), "neg1");
+    assert.equal(index.map.get(cellKey("NA", 0, -0.5)), "neg2");
+    assert.equal(index.map.has(cellKey("NA", -2, 0)), false);
+  });
+
+  it("name is irrelevant to tiling (Darkolite-named fixture)", () => {
+    const a = buildSkuGroupCellIndex([DREAMZ[0]!]);
+    const b = buildSkuGroupCellIndex([{ ...DREAMZ[0]!, skuCode: "DARKOLITE-XYZ" }]);
+    assert.equal(b.map.get(cellKey("NA", 1, 1)), a.map.get(cellKey("NA", 1, 1)));
+    assert.equal(b.collisions.length, 0);
+  });
 });

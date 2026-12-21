@@ -23,12 +23,12 @@ export function assertCatalogSelfServeAllowed(actorRole: string): void {
 }
 
 /**
- * Legacy retail self-serve gate (after PHASE-C).
- * Cutover families (SV/KT/V2) are placed via placeCatalogOrder for CUSTOMER
- * self-serve; the legacy POST /api/orders + cart branch stays for history,
- * staff on-behalf, and unmapped legacy flows.
+ * Legacy retail self-serve gate (after PHASE-C; tightened by D4, 2026-12-19).
+ * Legacy ordering is retired for NEW orders: every role (ADMIN included) is
+ * blocked unless LEGACY_SELF_SERVE_ORDERS=1 is set as an emergency rollback.
+ * Legacy tables/rows and all READS stay untouched for reference.
  *
- * LEGACY_SELF_SERVE_ORDERS=1|true|on|yes → re-enable legacy self-serve
+ * LEGACY_SELF_SERVE_ORDERS=1|true|on|yes → re-enable legacy writes
  * (rollback switch). Default: blocked.
  */
 
@@ -50,7 +50,9 @@ export function assertLegacySelfServeAllowed(
   actorRole: string,
   context: keyof typeof LEGACY_SELF_SERVE_MESSAGES = "order"
 ): void {
-  if (actorRole !== "CUSTOMER") return;
+  // D4: legacy is retired for new orders for every role, ADMIN included.
+  // actorRole stays in the signature for callers/audit; it no longer grants access.
+  void actorRole;
   if (isLegacySelfServeWriteEnabled()) return;
   const err = new Error(LEGACY_SELF_SERVE_MESSAGES[context]);
   Object.assign(err, { status: 403, code: "LEGACY_SELF_SERVE_DISABLED" });

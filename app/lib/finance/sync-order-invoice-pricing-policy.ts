@@ -71,3 +71,27 @@ export function invoiceStatusBlocksOrderPricingEdit(
   if ((extras?.creditNoteCount ?? 0) > 0) return true;
   return false;
 }
+
+/**
+ * Pure: does the order snapshot indicate negotiated pricing?
+ * Generic order-editor re-pricing is forbidden for these (I-13).
+ * v2 orders include the tier inside unitPrice, so unitPrice ≠ list is normal
+ * there; only an extra negotiated discount counts. v1 keeps the old heuristic.
+ */
+export function orderSnapshotIsNegotiated(order: {
+  unitPrice: unknown;
+  listUnitPrice: unknown;
+  negotiatedDiscountAmount: unknown;
+  negotiatedDiscountPercent: unknown;
+  pricingModelVersion?: number | null;
+}): boolean {
+  if (Number(order.negotiatedDiscountAmount) > 0) return true;
+  if (order.negotiatedDiscountPercent !== null && order.negotiatedDiscountPercent !== undefined) {
+    return true;
+  }
+  if (Number(order.pricingModelVersion ?? 1) >= 2) return false;
+  return (
+    order.listUnitPrice !== null &&
+    Number(order.unitPrice) !== Number(order.listUnitPrice)
+  );
+}

@@ -42,10 +42,10 @@ import { assertDispatchAllowed } from "../../../lib/dispatch-cutoff";
 import { orderTotalFromPairPrice } from "../../../lib/lens-pricing";
 import {
   OrderPricingInvoiceSyncError,
+  orderSnapshotIsNegotiated,
   syncUnpaidInvoiceAfterOrderPricingEdit,
 } from "../../../lib/finance/sync-order-invoice-pricing";
 import {
-  assertOrderInvoiceAllowsCancellation,
   OrderInvoiceCancellationError,
 } from "../../../lib/finance/void-unpaid-invoice";
 import {
@@ -510,14 +510,7 @@ export async function PUT(
       return NextResponse.json({ error: "Customers cannot update weight." }, { status: 403 });
     }
 
-    if (nextStatus === "CANCELLED" && existingOrder.status !== "CANCELLED") {
-      const invoiceGate = await assertOrderInvoiceAllowsCancellation(existingOrder.id);
-      if (!invoiceGate.ok) {
-        return NextResponse.json({ error: invoiceGate.error }, { status: 400 });
-      }
-      // Stock restore, sale void, loyalty reverse, order+invoice void run inside
-      // the cancelling transaction below (Phase 4 atomicity).
-    }
+    // Invoice gate for cancels runs inside the cancelling transaction (I-17).
 
     if (pickedQuantity !== null && session.role !== "CUSTOMER" && nextStatus !== "CANCELLED" && !existingOrder.lensProductPowerId) {
       await setOrderPickedQuantity(existingOrder, pickedQuantity, stockAudit);
@@ -865,10 +858,7 @@ export async function PATCH(
     }
 
     if (pricingTouched) {
-      if (Number(existingOrder.negotiatedDiscountAmount) > 0 ||
-          existingOrder.negotiatedDiscountPercent !== null ||
-          (existingOrder.listUnitPrice !== null &&
-           Number(existingOrder.unitPrice) !== Number(existingOrder.listUnitPrice))) {
+      if (orderSnapshotIsNegotiated(existingOrder)) {
         return NextResponse.json(
           { error: "A negotiated order cannot be re-priced from the generic order editor. Use the invoice-gated correction workflow." },
           { status: 409 }
@@ -1036,13 +1026,9 @@ export async function DELETE(
       return NextResponse.json({ error: "Order is already archived." }, { status: 409 });
     }
 
-    const invoiceGate = await assertOrderInvoiceAllowsCancellation(id);
-    if (!invoiceGate.ok) {
-      return NextResponse.json({ error: invoiceGate.error }, { status: 400 });
-    }
-
     try {
       // Same cancel stack as PUT; raise interactive txn limits to avoid P2028.
+      // The invoice gate runs inside the cancelling transaction (I-17).
       await prisma.$transaction(
         async (tx) => {
           if (existingOrder.status !== OrderStatus.CANCELLED) {

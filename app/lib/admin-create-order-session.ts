@@ -12,6 +12,7 @@ export type AdminCreateCartLine = {
   /** Admin-only pre-tier pair rate / extra discount drafts, scoped to this tab. */
   pairUnitPriceInput?: string;
   negotiatedDiscountInput?: string;
+  negotiatedDiscountPercentInput?: string;
 };
 
 export type AdminCreateUiTab = {
@@ -24,6 +25,10 @@ export type AdminCreateUiTab = {
   uiFreezeQty: Record<string, number>;
   deliveryServiceId: string;
   notes: string;
+  /** Reason for any negotiated line in this tab (required at place when negotiated). */
+  negotiationReason?: string;
+  /** Admin confirmed a below-cost line in this tab (D7). */
+  belowCostConfirmed?: boolean;
 };
 
 export type AdminCreateSession = {
@@ -63,6 +68,8 @@ function newUiTab(label?: string): AdminCreateUiTab {
     uiFreezeQty: {},
     deliveryServiceId: "",
     notes: "",
+    negotiationReason: "",
+    belowCostConfirmed: false,
   };
 }
 

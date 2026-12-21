@@ -1,6 +1,9 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import { getCatalogReservedForPowers } from "@/app/lib/catalog/catalog-stock-position";
+import { paginateAvailable } from "./shop-stock-pagination";
+
+export { paginateAvailable } from "./shop-stock-pagination";
 
 function buildVariantSearchFilters(q: string): Prisma.LensProductVariantWhereInput[] {
   const filters: Prisma.LensProductVariantWhereInput[] = [
@@ -83,51 +86,44 @@ export async function listShopCatalogPowers(params: {
     ...(qFilters ? { OR: [{ lensProductVariant: { OR: qFilters } }, ...powerFilters] } : {}),
   };
 
-  const [total, rows] = await Promise.all([
-    prisma.lensProductPower.count({ where }),
-    prisma.lensProductPower.findMany({
-      where,
-      skip: (page - 1) * limit,
-      take: limit,
-      orderBy,
-      select: {
-        id: true,
-        createdAt: true,
-        sph: true,
-        cyl: true,
-        quantity: true,
-        blockedQty: true,
-        lensProductVariant: {
-          select: {
-            id: true,
-            skuCode: true,
-            name: true,
-            sellingPrice: true,
-            axis: true,
-            eye: true,
-            addition: { select: { value: true } },
-            product: {
-              select: {
-                id: true,
-                family: { select: { code: true, name: true } },
-                base: { select: { name: true } },
-                coating: { select: { name: true } },
-              },
+  const rows = await prisma.lensProductPower.findMany({
+    where,
+    orderBy,
+    select: {
+      id: true,
+      createdAt: true,
+      sph: true,
+      cyl: true,
+      quantity: true,
+      blockedQty: true,
+      lensProductVariant: {
+        select: {
+          id: true,
+          name: true,
+          sellingPrice: true,
+          axis: true,
+          eye: true,
+          addition: { select: { value: true } },
+          product: {
+            select: {
+              id: true,
+              family: { select: { code: true, name: true } },
+              base: { select: { name: true } },
+              coating: { select: { name: true } },
             },
           },
         },
       },
-    }),
-  ]);
+    },
+  });
 
   const reserved = await getCatalogReservedForPowers(rows.map((row) => row.id));
-  const items = rows
+  const availableItems = rows
     .map((row) => ({
       id: row.id,
       productId: row.lensProductVariant.product.id,
       createdAt: row.createdAt.toISOString(),
       variantId: row.lensProductVariant.id,
-      skuCode: row.lensProductVariant.skuCode,
       name: row.lensProductVariant.name,
       family: row.lensProductVariant.product.family.name,
       familyCode: row.lensProductVariant.product.family.code,
@@ -150,11 +146,5 @@ export async function listShopCatalogPowers(params: {
     // Drop fully reserved rows so shop matches "in stock" UX everywhere.
     .filter((row) => row.available > 0);
 
-  return {
-    items,
-    page,
-    limit,
-    total,
-    hasMore: page * limit < total,
-  };
+  return { ...paginateAvailable(availableItems, page, limit), page, limit };
 }

@@ -4,6 +4,7 @@ import { getCompanyFinanceSettings, resolveProductTax } from "./company-settings
 import { nextInvoiceNumber } from "./invoice-number";
 import { resolvePlaceOfSupply } from "./place-of-supply";
 import { roundMoney } from "./tax-calc";
+import { ORDER_PRICING_MODEL_V2 } from "./negotiate-line-math";
 import {
   computeInvoicePricingFromOrder,
   computeInvoicePricingFromWholesaleLines,
@@ -205,7 +206,13 @@ export async function createInvoiceFromOrder(
   // Idempotent early-return above ensures this never rewrites issued invoices.
   const loyaltyDiscount = roundMoney(Number(input.loyaltyDiscount) || 0);
   // Tier discount is snapshotted on the order at placement (before GST).
-  const tierDiscount = roundMoney(Number(order.tierDiscountAmount) || 0);
+  // v2 orders (D1 Option A) already include the tier benefit inside unitPrice,
+  // so subtracting the snapshot again would double-count it. v1 keeps old math.
+  const pricingModelVersion = Number((order as { pricingModelVersion?: number }).pricingModelVersion ?? 1);
+  const tierDiscount =
+    pricingModelVersion >= ORDER_PRICING_MODEL_V2
+      ? 0
+      : roundMoney(Number(order.tierDiscountAmount) || 0);
   const negotiatedDiscount = roundMoney(Number(order.negotiatedDiscountAmount) || 0);
   const preTaxDiscount = roundMoney(tierDiscount + negotiatedDiscount + loyaltyDiscount);
   const isWholesaleWithLines =

@@ -7,6 +7,7 @@ import {
   upsertWholesaleCartReservation,
 } from "../../../lib/cart-reservations";
 import { prisma } from "../../../lib/prisma";
+import { assertLegacySelfServeAllowed } from "../../../lib/catalog/catalog-order-feature-flags";
 import {
   buildWholesaleCartLineKey,
   buildWholesaleSpecFromInput,
@@ -296,6 +297,15 @@ export async function POST(req: NextRequest) {
         0
       );
     } else {
+      // D4: legacy (non catalog-native) wholesale cart writes are retired.
+      try {
+        assertLegacySelfServeAllowed(session.role, "cart");
+      } catch (legacyErr) {
+        return NextResponse.json(
+          { error: (legacyErr as Error).message, code: (legacyErr as { code?: string }).code },
+          { status: 403 }
+        );
+      }
       const lensExists = await lensExistsForCart(lensType, parsed.input.lensId);
       if (!lensExists) {
         return NextResponse.json({ error: "Lens not found." }, { status: 404 });

@@ -20,6 +20,10 @@ import { resolveCheckoutDeliveryServiceId } from "../../../lib/delivery-pack";
 import { dispatchSlotForNow } from "../../../lib/dispatch-cutoff";
 import { warehouseReleaseCreateFields } from "../../../lib/prescription-order-hold";
 import {
+  AdminNegotiationError,
+  readAdminNegotiationFields,
+} from "../../../lib/finance/admin-order-negotiate-feature-flags";
+import {
   buildOnBehalfActivityMessage,
   resolveOrderAttribution,
   stripClientOrderAttribution,
@@ -60,6 +64,24 @@ export async function POST(req: NextRequest) {
     };
 
     let targetUserId = session.userId;
+    // Negotiation is only supported on catalog retail lines (I-09).
+    try {
+      const rxNegotiation = readAdminNegotiationFields(body, session.role);
+      if (Object.keys(rxNegotiation).length > 0) {
+        return NextResponse.json(
+          { error: "Negotiated pricing is only available for catalog retail lines.", code: "NEGOTIATION_NOT_SUPPORTED" },
+          { status: 400 }
+        );
+      }
+    } catch (negotiationErr) {
+      if (negotiationErr instanceof AdminNegotiationError) {
+        return NextResponse.json(
+          { error: negotiationErr.message, code: negotiationErr.code },
+          { status: negotiationErr.status }
+        );
+      }
+      throw negotiationErr;
+    }
     if (session.role === "CUSTOMER") {
       const customer = await prisma.user.findUnique({ where: { id: session.userId } });
       const selfGate = customer

@@ -443,19 +443,23 @@ export function AdminCreateOrderShopBrowse({ onPickPower }: Props) {
                           cyl: groupCyl,
                           axis: groupAxis,
                         });
+                        if (!res.lensProductPowerId) {
+                          setError("This power is not stocked yet. Pick another power.");
+                          return;
+                        }
                         onPickPower(
                           {
                             id: res.lensProductPowerId,
                             variantId: res.variantId,
-                            skuCode: res.skuCode,
+                            skuCode: "",
                             name: res.name,
                             family: product.familyName || "",
                             base: product.baseCode || "",
                             sph: res.sph,
                             cyl: res.cyl,
                             axis: res.axis,
-                            addition: null,
-                            eye: null,
+                            addition: res.addition,
+                            eye: res.eye,
                             price: res.sellingPrice,
                             available: res.available,
                           },

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSessionOrUnauthorized } from "@/app/lib/session-auth";
 import { prisma } from "@/app/lib/prisma";
 import { getCompanyFinanceSettings } from "@/app/lib/finance/company-settings";
+import { invoiceListColumnVisible } from "@/app/lib/finance/invoice-customer-redaction";
 
 /** Simple HTML tax invoice — browsers can print / save as PDF. */
 export async function GET(
@@ -36,6 +37,7 @@ export async function GET(
   const rateMoney = (n: unknown) =>
     `₹${Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
 
+  const isStaff = invoiceListColumnVisible(session.role);
   const linesHtml = invoice.lines
     .map(
       (l) => `
@@ -44,7 +46,7 @@ export async function GET(
         <td>${escapeHtml(l.description)}${l.powerLabel ? `<br/><small>${escapeHtml(l.powerLabel)}</small>` : ""}</td>
         <td>${escapeHtml(l.hsnCode || "")}</td>
         <td>${Number(l.quantity)}</td>
-        <td>${l.listUnitPrice == null ? "—" : rateMoney(l.listUnitPrice)}</td>
+        ${isStaff ? `<td>${l.listUnitPrice == null ? "—" : rateMoney(l.listUnitPrice)}</td>` : ""}
         <td>${rateMoney(l.unitPrice)}</td>
         <td>${money(l.discountAmount)}</td>
         <td>${Number(l.gstRatePercent)}%</td>
@@ -96,11 +98,11 @@ export async function GET(
 <table>
   <thead>
     <tr>
-       <th>#</th><th>Description</th><th>HSN</th><th>Qty</th><th>List /pc</th><th>Unit /pc</th><th>Discount</th><th>GST%</th>
+       <th>#</th><th>Description</th><th>HSN</th><th>Qty</th>${isStaff ? "<th>List /pc</th>" : ""}<th>Unit /pc</th><th>Discount</th><th>GST%</th>
       <th>Taxable</th><th>CGST</th><th>SGST</th><th>IGST</th><th>Total</th>
     </tr>
   </thead>
-   <tbody>${linesHtml || `<tr><td colspan="13">No lines — legacy invoice ${money(invoice.amount)}</td></tr>`}</tbody>
+   <tbody>${linesHtml || `<tr><td colspan="${isStaff ? 13 : 12}">No lines — legacy invoice ${money(invoice.amount)}</td></tr>`}</tbody>
 </table>
 <table class="totals">
   <tr><td>Taxable</td><td style="text-align:right">${money(invoice.taxableAmount)}</td></tr>
