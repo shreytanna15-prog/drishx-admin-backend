@@ -11,6 +11,7 @@ import {
   validateStockIntakeItem,
 } from "../../../lib/stock-intake";
 import { fulfillProcurementOrder, getOrderLensId } from "../../../lib/order-inventory";
+import { receiveCatalogStockLine } from "../../../lib/catalog/catalog-stock-receive";
 import { recordProcurementReceipt } from "../../../lib/procurement-requests";
 import {
   findProcurementReplay,
@@ -43,7 +44,9 @@ function parseStockItems(raw: unknown): StockIntakeItemInput[] | null {
 
   return raw.map((entry) => ({
     lensType: entry.lensType as LensType,
-    lensId: String(entry.lensId),
+    lensId: String(entry.lensId ?? ""),
+    lensProductPowerId:
+      typeof entry.lensProductPowerId === "string" ? entry.lensProductPowerId : null,
     quantityAdded: Number(entry.quantityAdded),
     amount: Number(entry.amount),
     costPrice: Number(entry.costPrice),
@@ -159,6 +162,7 @@ export async function POST(req: NextRequest) {
       status,
       lensType,
       lensId,
+      lensProductPowerId,
       quantityAdded,
       costPrice,
       sellingPrice,
@@ -170,7 +174,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "A valid amount greater than 0 is required." }, { status: 400 });
     }
 
-    const isStockIntake = Boolean(lensType && lensId && quantityAdded !== undefined);
+    const catalogPowerId =
+      typeof lensProductPowerId === "string" && lensProductPowerId.trim()
+        ? lensProductPowerId.trim()
+        : null;
+    const isStockIntake = Boolean(
+      (catalogPowerId || (lensType && lensId)) && quantityAdded !== undefined
+    );
     const parsedQty = Number(quantityAdded);
     const parsedCostPrice = Number(costPrice);
     const parsedSellingPrice = Number(sellingPrice);
@@ -178,7 +188,8 @@ export async function POST(req: NextRequest) {
     if (isStockIntake) {
       const itemError = validateStockIntakeItem({
         lensType: lensType as LensType,
-        lensId,
+        lensId: lensId ? String(lensId) : "",
+        lensProductPowerId: catalogPowerId,
         quantityAdded: parsedQty,
         amount: parsedAmount,
         costPrice: parsedCostPrice,
@@ -226,7 +237,14 @@ export async function POST(req: NextRequest) {
         );
       }
       const orderLensId = getOrderLensId(order);
-      if (!orderLensId || orderLensId !== lensId) {
+      if (catalogPowerId) {
+        if (order.lensProductPowerId && order.lensProductPowerId !== catalogPowerId) {
+          return NextResponse.json(
+            { error: "Selected product does not match this order line." },
+            { status: 400 }
+          );
+        }
+      } else if (!orderLensId || orderLensId !== lensId) {
         return NextResponse.json(
           { error: "Selected product does not match this order line." },
           { status: 400 }
@@ -243,24 +261,51 @@ export async function POST(req: NextRequest) {
       let lineDescription = expenseDescription;
 
       if (isStockIntake) {
-        const received = await receiveStockLine({
-          lensType: lensType as LensType,
-          lensId,
-          quantityAdded: parsedQty,
-          costPrice: parsedCostPrice,
-          sellingPrice: parsedSellingPrice,
-          orderId: normalizedOrderId,
-          actorUserId: session.userId,
-          referenceId: finalReference,
-          client: tx,
-        });
-        lens = received.lens;
-        settled = received.settledRequests;
+        if (catalogPowerId) {
+          const received = await receiveCatalogStockLine({
+            lensProductPowerId: catalogPowerId,
+            quantityAdded: parsedQty,
+            costPrice: parsedCostPrice,
+            actorUserId: session.userId,
+            referenceId: finalReference,
+            client: tx,
+          });
+          if (Number.isFinite(parsedSellingPrice) && parsedSellingPrice > 0) {
+            await tx.lensProductVariant.update({
+              where: { id: received.variantId },
+              data: {
+                purchasePrice: parsedCostPrice,
+                sellingPrice: parsedSellingPrice,
+              },
+            });
+          }
+          lens = {
+            id: received.powerId,
+            quantity: received.quantityAfter,
+          } as unknown as Awaited<ReturnType<typeof applyStockIntake>>;
+          lineDescription =
+            description?.trim() ||
+            `Stock intake: Catalog power ${received.powerId} (+${parsedQty} units, cost ₹${parsedCostPrice}/unit, new qty ${received.quantityAfter})`;
+        } else {
+          const received = await receiveStockLine({
+            lensType: lensType as LensType,
+            lensId,
+            quantityAdded: parsedQty,
+            costPrice: parsedCostPrice,
+            sellingPrice: parsedSellingPrice,
+            orderId: normalizedOrderId,
+            actorUserId: session.userId,
+            referenceId: finalReference,
+            client: tx,
+          });
+          lens = received.lens;
+          settled = received.settledRequests;
 
-        const lensLabel = formatLensStockLabel(lensType as LensType, received.lens);
-        lineDescription =
-          description?.trim() ||
-          `Stock intake: ${lensLabel} (+${parsedQty} units, cost ₹${parsedCostPrice}/unit, sell ₹${parsedSellingPrice}, new qty ${received.lens.quantity})`;
+          const lensLabel = formatLensStockLabel(lensType as LensType, received.lens);
+          lineDescription =
+            description?.trim() ||
+            `Stock intake: ${lensLabel} (+${parsedQty} units, cost ₹${parsedCostPrice}/unit, sell ₹${parsedSellingPrice}, new qty ${received.lens.quantity})`;
+        }
       }
 
       const newTransaction = await tx.transaction.create({

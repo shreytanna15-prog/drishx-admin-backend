@@ -16,7 +16,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://drishx-admin-and-backend.vercel.app"),
+  metadataBase: new URL("https://drishx-admin-backend.vercel.app"),
   title: "Drishx Admin",
   description: "Drishx admin portal",
   openGraph: {

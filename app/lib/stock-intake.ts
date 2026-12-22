@@ -1,6 +1,7 @@
 import { prisma } from "./prisma";
 import { getLensQuantity, logStockDelta } from "./audit";
 import { recordProcurementReceipt } from "./procurement-requests";
+import { receiveCatalogStockLine } from "./catalog/catalog-stock-receive";
 import {
   ExpenseCategory,
   LedgerEntryType,
@@ -21,6 +22,12 @@ const LENS_TYPES: LensType[] = [
 export type StockIntakeItemInput = {
   lensType: LensType;
   lensId: string;
+  /**
+   * Catalog stock leaf for the new architecture. When set, intake posts to
+   * LensProductPower via receiveCatalogStockLine and lensType/lensId are only
+   * kept for response/display compatibility.
+   */
+  lensProductPowerId?: string | null;
   quantityAdded: number;
   /** Total purchase amount for this line (procurement expense). */
   amount: number;
@@ -175,10 +182,11 @@ export async function incrementLensStock(
 }
 
 export function validateStockIntakeItem(item: StockIntakeItemInput): string | null {
-  if (!LENS_TYPES.includes(item.lensType)) {
+  const isCatalog = Boolean(item.lensProductPowerId?.trim());
+  if (!isCatalog && !LENS_TYPES.includes(item.lensType)) {
     return "Invalid lensType.";
   }
-  if (!item.lensId) {
+  if (!isCatalog && !item.lensId) {
     return "lensId is required.";
   }
   if (!Number.isInteger(item.quantityAdded) || item.quantityAdded <= 0) {
@@ -190,7 +198,7 @@ export function validateStockIntakeItem(item: StockIntakeItemInput): string | nu
   if (!Number.isFinite(item.costPrice) || item.costPrice < 0) {
     return "costPrice must be a valid non-negative number.";
   }
-  if (!Number.isFinite(item.sellingPrice) || item.sellingPrice <= 0) {
+  if (!isCatalog && (!Number.isFinite(item.sellingPrice) || item.sellingPrice <= 0)) {
     return "sellingPrice must be greater than 0.";
   }
   return null;
@@ -215,26 +223,53 @@ export async function processStockIntakeBatch(
   return prisma.$transaction(async (tx) => {
     const results: {
       transaction: Awaited<ReturnType<typeof tx.transaction.create>>;
-      lens: Awaited<ReturnType<typeof applyStockIntake>>;
+      lens: { id: string; quantity: number };
     }[] = [];
 
     for (let index = 0; index < items.length; index++) {
       const item = items[index];
       const reference = items.length > 1 ? `${batchRef}-${index + 1}` : batchRef;
 
-      const { lens: updatedLens } = await receiveStockLine({
-        lensType: item.lensType,
-        lensId: item.lensId,
-        quantityAdded: item.quantityAdded,
-        costPrice: item.costPrice,
-        sellingPrice: item.sellingPrice,
-        orderId: item.orderId ?? null,
-        actorUserId: userId,
-        referenceId: reference,
-        client: tx,
-      });
+      let updatedLens: { id: string; quantity: number };
+      let lensLabel: string;
 
-      const lensLabel = formatLensStockLabel(item.lensType, updatedLens);
+      if (item.lensProductPowerId?.trim()) {
+        const received = await receiveCatalogStockLine({
+          lensProductPowerId: item.lensProductPowerId,
+          quantityAdded: item.quantityAdded,
+          costPrice: item.costPrice,
+          actorUserId: userId,
+          referenceId: reference,
+          client: tx,
+        });
+        // Keep the legacy intake's price-update parity on the catalog variant.
+        if (Number.isFinite(item.sellingPrice) && item.sellingPrice > 0) {
+          await tx.lensProductVariant.update({
+            where: { id: received.variantId },
+            data: {
+              purchasePrice: item.costPrice,
+              sellingPrice: item.sellingPrice,
+            },
+          });
+        }
+        updatedLens = { id: received.powerId, quantity: received.quantityAfter };
+        lensLabel = `Catalog power ${received.powerId}`;
+      } else {
+        const { lens: legacyLens } = await receiveStockLine({
+          lensType: item.lensType,
+          lensId: item.lensId,
+          quantityAdded: item.quantityAdded,
+          costPrice: item.costPrice,
+          sellingPrice: item.sellingPrice,
+          orderId: item.orderId ?? null,
+          actorUserId: userId,
+          referenceId: reference,
+          client: tx,
+        });
+        updatedLens = { id: legacyLens.id, quantity: legacyLens.quantity };
+        lensLabel = formatLensStockLabel(item.lensType, legacyLens);
+      }
+
       const lineDescription =
         item.description?.trim() ||
         `Stock intake: ${lensLabel} (+${item.quantityAdded} units, cost ₹${item.costPrice}/unit, sell ₹${item.sellingPrice}, new qty ${updatedLens.quantity})`;

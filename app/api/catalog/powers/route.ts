@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { listShopCatalogPowers } from "@/app/lib/catalog/shop-stock";
+import { parsePowerShapeFilter } from "@/app/lib/lens-power-shape-filter";
 
 const FAMILY_ALIASES: Record<string, "SV" | "KT" | "V2"> = {
   sv: "SV",
@@ -25,6 +26,8 @@ export async function GET(req: NextRequest) {
       q: searchParams.get("q") ?? undefined,
       productId: searchParams.get("productId") ?? undefined,
       family,
+      coating: searchParams.get("coating") ?? undefined,
+      powerShape: parsePowerShapeFilter(searchParams.get("powerShape")) ?? undefined,
       sort,
       page: Number(searchParams.get("page") ?? 1),
       limit: Number(searchParams.get("limit") ?? 24),

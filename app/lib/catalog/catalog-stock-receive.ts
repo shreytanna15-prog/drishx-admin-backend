@@ -50,6 +50,7 @@ export async function receiveCatalogStockLine(input: {
   client?: DbClient;
 }): Promise<{
   powerId: string;
+  variantId: string;
   quantityBefore: number;
   quantityAfter: number;
   legacyLensType: LensType | null;
@@ -168,6 +169,7 @@ export async function receiveCatalogStockLine(input: {
 
   return {
     powerId: leaf.id,
+    variantId: leaf.lensProductVariantId,
     quantityBefore,
     quantityAfter,
     legacyLensType: leaf.legacyLensType,

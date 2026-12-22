@@ -2,10 +2,11 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import { getCatalogReservedForPowers } from "@/app/lib/catalog/catalog-stock-position";
 import { paginateAvailable } from "./shop-stock-pagination";
+import { powerShapeWhere, type PowerShape } from "./power-shape";
 
 export { paginateAvailable } from "./shop-stock-pagination";
 
-function buildVariantSearchFilters(q: string): Prisma.LensProductVariantWhereInput[] {
+export function buildVariantSearchFilters(q: string): Prisma.LensProductVariantWhereInput[] {
   const filters: Prisma.LensProductVariantWhereInput[] = [
     { skuCode: { contains: q, mode: "insensitive" } },
     { name: { contains: q, mode: "insensitive" } },
@@ -41,10 +42,120 @@ function buildVariantSearchFilters(q: string): Prisma.LensProductVariantWhereInp
   return filters;
 }
 
+export type ShopPowerRow = Prisma.LensProductPowerGetPayload<{
+  select: {
+    id: true;
+    createdAt: true;
+    sph: true;
+    cyl: true;
+    quantity: true;
+    blockedQty: true;
+    lensProductVariant: {
+      select: {
+        id: true;
+        name: true;
+        sellingPrice: true;
+        axis: true;
+        eye: true;
+        addition: { select: { value: true } };
+        product: {
+          select: {
+            id: true;
+            family: { select: { code: true; name: true } };
+            base: { select: { name: true } };
+            coating: { select: { name: true } };
+          };
+        };
+      };
+    };
+  };
+}>;
+
+export const SHOP_POWER_SELECT = {
+  id: true,
+  createdAt: true,
+  sph: true,
+  cyl: true,
+  quantity: true,
+  blockedQty: true,
+  lensProductVariant: {
+    select: {
+      id: true,
+      name: true,
+      sellingPrice: true,
+      axis: true,
+      eye: true,
+      addition: { select: { value: true } },
+      product: {
+        select: {
+          id: true,
+          family: { select: { code: true, name: true } },
+          base: { select: { name: true } },
+          coating: { select: { name: true } },
+        },
+      },
+    },
+  },
+} satisfies Prisma.LensProductPowerSelect;
+
+export type ShopPowerItem = {
+  id: string;
+  productId: string;
+  createdAt: string;
+  variantId: string;
+  name: string;
+  family: string;
+  familyCode: string;
+  base: string;
+  coating: string | null;
+  sph: number;
+  cyl: number;
+  axis: number | null;
+  addition: number | null;
+  eye: string | null;
+  price: number;
+  available: number;
+};
+
+/** Shared row → DTO mapping for the public catalog (listing + related). */
+export async function serializeShopPowerRows(
+  rows: ShopPowerRow[]
+): Promise<ShopPowerItem[]> {
+  const reserved = await getCatalogReservedForPowers(rows.map((row) => row.id));
+  return rows
+    .map((row) => ({
+      id: row.id,
+      productId: row.lensProductVariant.product.id,
+      createdAt: row.createdAt.toISOString(),
+      variantId: row.lensProductVariant.id,
+      name: row.lensProductVariant.name,
+      family: row.lensProductVariant.product.family.name,
+      familyCode: row.lensProductVariant.product.family.code,
+      base: row.lensProductVariant.product.base.name,
+      coating: row.lensProductVariant.product.coating?.name ?? null,
+      sph: Number(row.sph),
+      cyl: Number(row.cyl),
+      axis: row.lensProductVariant.axis,
+      addition:
+        row.lensProductVariant.addition?.value != null
+          ? Number(row.lensProductVariant.addition.value)
+          : null,
+      eye: row.lensProductVariant.eye,
+      price: Number(row.lensProductVariant.sellingPrice),
+      available: Math.max(
+        0,
+        row.quantity - row.blockedQty - (reserved.get(row.id) ?? 0)
+      ),
+    }))
+    .filter((row) => row.available > 0);
+}
+
 export async function listShopCatalogPowers(params: {
   q?: string;
   productId?: string;
   family?: "SV" | "KT" | "V2";
+  coating?: string;
+  powerShape?: PowerShape;
   sort?: "newest" | "price_asc" | "price_desc" | "stock_first" | "sph_asc";
   page?: number;
   limit?: number;
@@ -72,6 +183,7 @@ export async function listShopCatalogPowers(params: {
     : [{ quantity: "desc" }, { lensProductVariant: { skuCode: "asc" } }, { sph: "asc" }, { cyl: "asc" }];
 
   // Customer shop is LIVE — never list zero on-hand leaves (search or PDP).
+  const shapeWhere = powerShapeWhere(params.powerShape);
   const where: Prisma.LensProductPowerWhereInput = {
     quantity: { gt: 0 },
     lensProductVariant: {
@@ -80,71 +192,23 @@ export async function listShopCatalogPowers(params: {
         isActive: true,
         family: { code: params.family ?? { in: ["SV", "KT", "V2"] } },
         ...(productId ? { id: productId } : {}),
+        ...(params.coating
+          ? { coating: { name: { equals: params.coating, mode: "insensitive" } } }
+          : {}),
       },
       sellingPrice: { gt: 0 },
     },
     ...(qFilters ? { OR: [{ lensProductVariant: { OR: qFilters } }, ...powerFilters] } : {}),
+    ...(shapeWhere ? { AND: [shapeWhere] } : {}),
   };
 
   const rows = await prisma.lensProductPower.findMany({
     where,
     orderBy,
-    select: {
-      id: true,
-      createdAt: true,
-      sph: true,
-      cyl: true,
-      quantity: true,
-      blockedQty: true,
-      lensProductVariant: {
-        select: {
-          id: true,
-          name: true,
-          sellingPrice: true,
-          axis: true,
-          eye: true,
-          addition: { select: { value: true } },
-          product: {
-            select: {
-              id: true,
-              family: { select: { code: true, name: true } },
-              base: { select: { name: true } },
-              coating: { select: { name: true } },
-            },
-          },
-        },
-      },
-    },
+    select: SHOP_POWER_SELECT,
   });
 
-  const reserved = await getCatalogReservedForPowers(rows.map((row) => row.id));
-  const availableItems = rows
-    .map((row) => ({
-      id: row.id,
-      productId: row.lensProductVariant.product.id,
-      createdAt: row.createdAt.toISOString(),
-      variantId: row.lensProductVariant.id,
-      name: row.lensProductVariant.name,
-      family: row.lensProductVariant.product.family.name,
-      familyCode: row.lensProductVariant.product.family.code,
-      base: row.lensProductVariant.product.base.name,
-      coating: row.lensProductVariant.product.coating?.name ?? null,
-      sph: Number(row.sph),
-      cyl: Number(row.cyl),
-      axis: row.lensProductVariant.axis,
-      addition:
-        row.lensProductVariant.addition?.value != null
-          ? Number(row.lensProductVariant.addition.value)
-          : null,
-      eye: row.lensProductVariant.eye,
-      price: Number(row.lensProductVariant.sellingPrice),
-      available: Math.max(
-        0,
-        row.quantity - row.blockedQty - (reserved.get(row.id) ?? 0)
-      ),
-    }))
-    // Drop fully reserved rows so shop matches "in stock" UX everywhere.
-    .filter((row) => row.available > 0);
+  const availableItems = await serializeShopPowerRows(rows);
 
   return { ...paginateAvailable(availableItems, page, limit), page, limit };
 }
