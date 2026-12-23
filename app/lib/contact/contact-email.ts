@@ -120,7 +120,7 @@ export async function sendContactInquiryEmail(
     process.env.RESEND_API_KEY?.trim() ||
     process.env.EMAIL_OTP_API_KEY?.trim();
   const from = process.env.CONTACT_FROM_EMAIL?.trim();
-  const to = process.env.CONTACT_TO_EMAIL?.trim() || "contact@drishx.com";
+  const to = process.env.CONTACT_TO_EMAIL?.trim() || "naman@drishx.com";
 
   if (!apiKey || !from) {
     console.error("[contact] Missing RESEND_API_KEY/EMAIL_OTP_API_KEY or CONTACT_FROM_EMAIL");
@@ -128,7 +128,7 @@ export async function sendContactInquiryEmail(
       ok: false,
       status: 503,
       error:
-        "Contact service is not configured yet. Please email contact@drishx.com directly.",
+        "Contact service is not configured yet. Please email naman@drishx.com directly.",
     };
   }
 
