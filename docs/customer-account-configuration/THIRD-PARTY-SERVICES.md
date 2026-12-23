@@ -53,8 +53,8 @@ Step-by-step guide to creating accounts, completing required approvals, and coll
   4. **Create an API Key:** Once the domain shows **Verified**, go to **API Keys** → click **Create API Key**, give it a name (for example, `DrishX Production`), choose **Sending access** for your verified domain, and click **Add**.
   5. **Copy the key immediately:** Resend displays the full key only once — copy and save it right away.
 - **What to share:**
-  - **Resend API Key** (`EMAIL_OTP_API_KEY`)
-  - **Verified "From" email address** (for example, `no-reply@yourdomain.com`)
+  - **Resend API Key** (`EMAIL_OTP_API_KEY` / `RESEND_API_KEY`)
+  - **Verified "From" email address** (`contact@drishx.com`)
 - **If you get stuck (copy & paste into any AI like ChatGPT, Gemini, or Claude):**
   > Copy the prompt below, paste it into any AI chat, and add where you are stuck at the end.
 
