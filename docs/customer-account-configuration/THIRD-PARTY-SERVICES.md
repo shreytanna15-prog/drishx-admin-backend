@@ -52,9 +52,10 @@ Step-by-step guide to creating accounts, completing required approvals, and coll
   3. **Verify your domain:** Resend will show DNS verification records. Copy and add those records in your domain provider's DNS settings *(if using Cloudflare, keep the proxy cloud grey/off for these records)*. Verification usually completes within a few minutes.
   4. **Create an API Key:** Once the domain shows **Verified**, go to **API Keys** → click **Create API Key**, give it a name (for example, `DrishX Production`), choose **Sending access** for your verified domain, and click **Add**.
   5. **Copy the key immediately:** Resend displays the full key only once — copy and save it right away.
-- **What to share:**
+- **What to share / configure:**
   - **Resend API Key** (`EMAIL_OTP_API_KEY` / `RESEND_API_KEY`)
-  - **Verified "From" email address** (`contact@drishx.com`)
+  - **Verified "From" email address** (`CONTACT_FROM_EMAIL`, e.g. `DrishX Desk <noreply@contact.drishx.com>` on the verified `contact.drishx.com` subdomain)
+  - **Inquiry recipient** (`CONTACT_TO_EMAIL` = `naman@drishx.com`)
 - **If you get stuck (copy & paste into any AI like ChatGPT, Gemini, or Claude):**
   > Copy the prompt below, paste it into any AI chat, and add where you are stuck at the end.
 
