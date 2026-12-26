@@ -1080,21 +1080,58 @@ export async function searchAdminCatalogPowers(params: {
   return adminFetch(`/api/catalog/powers?${qs}`);
 }
 
+export type AdminGroupedPickerGroup = {
+  id: string;
+  productId: string;
+  label: string;
+  sellingPrice: number;
+  axes: number[];
+  additions?: number[];
+  eyes?: string[];
+};
+
+export type AdminGroupedPickerCard =
+  | {
+      kind: "group";
+      group: AdminGroupedPickerGroup;
+      sphValues: number[];
+      allowedCylBySph: Record<string, number[]>;
+      allowedCylBySphByAxis?: Record<string, Record<string, number[]>>;
+    }
+  | {
+      kind: "range";
+      key: string;
+      powerRangeId: string;
+      axisId: string | null;
+      axis: number | null;
+      rangeLabel: string;
+      displaySku: string;
+      displayName: string;
+      representativeVariantId: string;
+      childVariantIds: string[];
+      sellingPrice: number;
+      sphMin: number;
+      sphMax: number;
+      cylMin: number;
+      cylMax: number;
+      additions: number[];
+      eyes: string[];
+    };
+
 export type AdminGroupedPickerDto =
   | { groupingEnabled: boolean; mode: "legacy_list" }
   | {
       groupingEnabled: true;
       mode: "grouped";
-      group: {
-        id: string;
-        productId: string;
-        label: string;
-        sellingPrice: number;
-        axes: number[];
-      };
+      group: AdminGroupedPickerGroup;
       sphValues: number[];
       allowedCylBySph: Record<string, number[]>;
       allowedCylBySphByAxis?: Record<string, Record<string, number[]>>;
+    }
+  | {
+      groupingEnabled: true;
+      mode: "cards";
+      cards: AdminGroupedPickerCard[];
     };
 
 export type AdminResolveSelectionResult = {
@@ -1122,6 +1159,9 @@ export function resolveAdminPowerSelection(body: {
   sph: number;
   cyl: number;
   axis?: number | null;
+  groupId?: string | null;
+  addition?: number | null;
+  eye?: string | null;
 }) {
   return adminFetch<AdminResolveSelectionResult>(
     `/api/catalog/powers/resolve-selection`,

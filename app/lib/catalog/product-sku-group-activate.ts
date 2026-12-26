@@ -2,6 +2,7 @@
  * Activate validation for ProductSkuGroup.
  */
 
+import { rangeCardKey } from "./catalog-range-card";
 import {
   buildSkuGroupCellIndex,
   type SkuGroupCollision,
@@ -17,6 +18,15 @@ export type ActivateMemberInput = SkuGroupMemberBounds & {
   purchasePrice?: number;
   additionId?: string | null;
   eye?: string | null;
+  powerRangeId: string;
+  axisId?: string | null;
+};
+
+export type ActivateProductVariant = {
+  id: string;
+  powerRangeId: string;
+  axisId: string | null;
+  isActive: boolean;
 };
 
 export type ActivateGroupInput = {
@@ -24,8 +34,10 @@ export type ActivateGroupInput = {
   sellingPrice: number;
   primaryVariantId: string | null | undefined;
   members: ActivateMemberInput[];
-  /** All active variants on the product (for half-group check). */
-  activeProductVariantIds: string[];
+  /** Active and inactive variants on the product (sibling completeness). */
+  productVariants: ActivateProductVariant[];
+  /** @deprecated Half-group check removed; kept so older callers still type-check. */
+  activeProductVariantIds?: string[];
 };
 
 export type ActivateFailure = {
@@ -45,16 +57,28 @@ function moneyEq(a: number, b: number): boolean {
   return Math.abs(a - b) < MONEY_EPS;
 }
 
+export function collapseMembersToRangeGrain(
+  members: ActivateMemberInput[]
+): ActivateMemberInput[] {
+  const seen = new Map<string, ActivateMemberInput>();
+  for (const member of members) {
+    const key = rangeCardKey(member.powerRangeId, member.axisId);
+    if (!seen.has(key)) seen.set(key, member);
+  }
+  return [...seen.values()];
+}
+
 export function assertGroupActivatable(
   input: ActivateGroupInput
 ): ActivateResult {
   const failures: ActivateFailure[] = [];
   const members = input.members;
+  const rangeMembers = collapseMembersToRangeGrain(members);
 
-  if (members.length < 2) {
+  if (rangeMembers.length < 2) {
     failures.push({
       code: "MIN_MEMBERS",
-      message: "Activate requires at least 2 member SKUs.",
+      message: "Activate requires at least 2 range cards.",
     });
   }
 
@@ -94,32 +118,23 @@ export function assertGroupActivatable(
     }
   }
 
-  // Half-grouped: every active shop variant must be a member
-  for (const vid of input.activeProductVariantIds) {
-    if (!memberIds.has(vid)) {
+  const selectedCards = new Set(
+    members.map((m) => rangeCardKey(m.powerRangeId, m.axisId))
+  );
+  for (const variant of input.productVariants) {
+    if (!variant.isActive) continue;
+    const key = rangeCardKey(variant.powerRangeId, variant.axisId);
+    if (selectedCards.has(key) && !memberIds.has(variant.id)) {
       failures.push({
-        code: "HALF_GROUPED",
+        code: "INCOMPLETE_RANGE_CARD",
         message:
-          "Every active variant on this product must be in the group (or set outsiders inactive).",
+          "Every active child SKU of a selected range must be in the group.",
       });
       break;
     }
   }
 
-  // Progressive ADD/eye differ across members → block V1
-  const adds = new Set(
-    members.map((m) => m.additionId ?? "NA")
-  );
-  const eyes = new Set(members.map((m) => m.eye ?? "NA"));
-  if (adds.size > 1 || eyes.size > 1) {
-    failures.push({
-      code: "ADD_EYE",
-      message:
-        "V1 groups cannot mix different ADD or eye values across members.",
-    });
-  }
-
-  const index = buildSkuGroupCellIndex(members);
+  const index = buildSkuGroupCellIndex(rangeMembers);
   if (index.collisions.length > 0) {
     for (const c of index.collisions.slice(0, 8)) {
       failures.push({

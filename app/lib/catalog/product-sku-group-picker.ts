@@ -2,7 +2,13 @@
  * Storefront / admin create-order power picker DTO for ProductSkuGroup.
  */
 
+import { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
+import {
+  collapseVariantsToRangeCards,
+  rangeCardKey,
+  type RangeCardVariantInput,
+} from "./catalog-range-card";
 import {
   allowedCylBySphFromIndex,
   axisKeyFor,
@@ -11,17 +17,75 @@ import {
   type SkuGroupMemberBounds,
 } from "./product-sku-group-cell-index";
 import { isProductSkuGroupingEnabled } from "./product-sku-group-feature-flags";
+import { pickerModeForActiveGroupCount } from "./product-sku-group-picker-mode";
 import { steppedRange } from "./lens-product-range";
 
 function num(d: { toNumber?: () => number } | number): number {
   return typeof d === "number" ? d : Number(d);
 }
 
+export { pickerModeForActiveGroupCount } from "./product-sku-group-picker-mode";
+
+export type GroupedPickerGroup = {
+  id: string;
+  productId: string;
+  label: string;
+  primaryVariantId: string | null;
+  sellingPrice: number;
+  axes: number[];
+  sphMin: number;
+  sphMax: number;
+  cylMin: number;
+  cylMax: number;
+  additions: number[];
+  eyes: string[];
+  members: Array<{
+    variantId: string;
+    sphMin: number;
+    sphMax: number;
+    cylMin: number;
+    cylMax: number;
+    axis: number | null;
+    addition: number | null;
+    eye: string | null;
+  }>;
+};
+
+export type GroupedPickerGrouped = {
+  groupingEnabled: true;
+  mode: "grouped";
+  group: GroupedPickerGroup;
+  sphValues: number[];
+  allowedCylBySph: Record<string, number[]>;
+  allowedCylBySphByAxis: Record<string, Record<string, number[]>>;
+};
+
+export type GroupedPickerCard =
+  | ({ kind: "group" } & Omit<GroupedPickerGrouped, "groupingEnabled" | "mode">)
+  | {
+      kind: "range";
+      key: string;
+      powerRangeId: string;
+      axisId: string | null;
+      axis: number | null;
+      rangeLabel: string;
+      displaySku: string;
+      displayName: string;
+      representativeVariantId: string;
+      childVariantIds: string[];
+      sellingPrice: number;
+      sphMin: number;
+      sphMax: number;
+      cylMin: number;
+      cylMax: number;
+      additions: number[];
+      eyes: string[];
+    };
+
 export type GroupedPickerDto =
   | {
       groupingEnabled: boolean;
       mode: "legacy_list";
-      /** Set when an ACTIVE group could not be used and the safe legacy list was served. */
       degraded?: {
         reason: "COLLISION" | "INSUFFICIENT_MEMBERS";
         productId: string;
@@ -29,92 +93,101 @@ export type GroupedPickerDto =
         messages: string[];
       };
     }
+  | GroupedPickerGrouped
   | {
       groupingEnabled: true;
-      mode: "grouped";
-      group: {
-        id: string;
-        productId: string;
-        label: string;
-        primaryVariantId: string | null;
-        sellingPrice: number;
-        axes: number[];
-        sphMin: number;
-        sphMax: number;
-        cylMin: number;
-        cylMax: number;
-        members: Array<{
-          variantId: string;
-          sphMin: number;
-          sphMax: number;
-          cylMin: number;
-          cylMax: number;
-          axis: number | null;
-        }>;
-      };
-      sphValues: number[];
-      allowedCylBySph: Record<string, number[]>;
-      /** Per-axis maps when multiple axes exist. Key = axisKey ("NA" | "90" | …). */
-      allowedCylBySphByAxis: Record<string, Record<string, number[]>>;
+      mode: "cards";
+      cards: GroupedPickerCard[];
     };
 
-export async function getProductPowerPicker(
-  productId: string
-): Promise<GroupedPickerDto> {
-  const groupingEnabled = isProductSkuGroupingEnabled();
-  if (!groupingEnabled) {
-    return { groupingEnabled: false, mode: "legacy_list" };
-  }
-
-  const group = await prisma.productSkuGroup.findUnique({
-    where: { productId },
+const groupInclude = {
+  product: {
+    select: {
+      base: { select: { name: true } },
+      coating: { select: { name: true } },
+    },
+  },
+  members: {
+    orderBy: { sortOrder: "asc" as const },
     include: {
-      product: {
+      variant: {
         select: {
-          base: { select: { name: true } },
-          coating: { select: { name: true } },
-        },
-      },
-      members: {
-        orderBy: { sortOrder: "asc" },
-        include: {
-          variant: {
-            select: {
-              id: true,
-              skuCode: true,
-              isActive: true,
-              sphMin: true,
-              sphMax: true,
-              cylMin: true,
-              cylMax: true,
-              axis: true,
-            },
-          },
+          id: true,
+          productId: true,
+          skuCode: true,
+          name: true,
+          isActive: true,
+          sphMin: true,
+          sphMax: true,
+          cylMin: true,
+          cylMax: true,
+          axis: true,
+          eye: true,
+          powerRangeId: true,
+          axisId: true,
+          additionId: true,
+          purchasePrice: true,
+          sellingPrice: true,
+          addition: { select: { value: true, code: true } },
         },
       },
     },
-  });
+  },
+};
 
-  if (!group || !group.isActive) {
-    return { groupingEnabled: true, mode: "legacy_list" };
+type LoadedGroup = Prisma.ProductSkuGroupGetPayload<{
+  include: typeof groupInclude;
+}>;
+
+function collapseMembersToRangeGrain<
+  T extends { variant: { powerRangeId: string; axisId: string | null } },
+>(members: T[]): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const member of members) {
+    const key = rangeCardKey(member.variant.powerRangeId, member.variant.axisId);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(member);
   }
+  return out;
+}
 
+function groupLabel(group: LoadedGroup): string {
+  return (
+    group.name?.trim() ||
+    [group.product.base?.name, group.product.coating?.name]
+      .map((p) => p?.trim())
+      .filter(Boolean)
+      .join(" ") ||
+    "Grouped product"
+  );
+}
+
+function uniqueSorted(values: number[]): number[] {
+  return [...new Set(values)].sort((a, b) => a - b);
+}
+
+function buildGroupedPayload(
+  group: LoadedGroup
+):
+  | { ok: true; payload: Omit<GroupedPickerGrouped, "groupingEnabled" | "mode"> }
+  | {
+      ok: false;
+      reason: "COLLISION" | "INSUFFICIENT_MEMBERS";
+      messages: string[];
+    } {
   const activeMembers = group.members.filter((m) => m.variant.isActive);
-  if (activeMembers.length < 2) {
-    console.warn(`[sku-group-health] ${group.id} active with <2 active members; serving legacy list`);
+  const rangeMembers = collapseMembersToRangeGrain(activeMembers);
+  if (rangeMembers.length < 2) {
     return {
-      groupingEnabled: true,
-      mode: "legacy_list",
-      degraded: {
-        reason: "INSUFFICIENT_MEMBERS",
-        productId: group.productId,
-        groupId: group.id,
-        messages: ["Active group has fewer than 2 active member variants."],
-      },
+      ok: false,
+      reason: "INSUFFICIENT_MEMBERS",
+      messages: ["Active group has fewer than 2 range cards."],
     };
   }
 
-  const bounds: SkuGroupMemberBounds[] = activeMembers.map((m) => ({
+  const bounds: SkuGroupMemberBounds[] = rangeMembers.map((m) => ({
     variantId: m.variant.id,
     skuCode: m.variant.skuCode,
     sphMin: num(m.variant.sphMin),
@@ -126,17 +199,10 @@ export async function getProductPowerPicker(
 
   const index = buildSkuGroupCellIndex(bounds);
   if (index.collisions.length > 0) {
-    // Corrupt active group — fall back rather than sell wrong SKU, but say why.
-    console.warn(`[sku-group-health] ${group.id} has ${index.collisions.length} colliding cell(s); serving legacy list`);
     return {
-      groupingEnabled: true,
-      mode: "legacy_list",
-      degraded: {
-        reason: "COLLISION",
-        productId: group.productId,
-        groupId: group.id,
-        messages: ["Active group has overlapping power ranges (collision)."],
-      },
+      ok: false,
+      reason: "COLLISION",
+      messages: ["Active group has overlapping power ranges (collision)."],
     };
   }
 
@@ -154,51 +220,206 @@ export async function getProductPowerPicker(
   }
 
   const axes = [...axisSet].sort((a, b) => a - b);
-  const axisKeys =
-    axes.length > 0 ? axes.map((a) => axisKeyFor(a)) : ["NA"];
-
+  const axisKeys = axes.length > 0 ? axes.map((a) => axisKeyFor(a)) : ["NA"];
   const allowedCylBySphByAxis: Record<string, Record<string, number[]>> = {};
   for (const ak of axisKeys) {
     allowedCylBySphByAxis[ak] = allowedCylBySphFromIndex(index, ak);
   }
-
   const primaryAxisKey = axisKeys[0]!;
   const allowedCylBySph = allowedCylBySphByAxis[primaryAxisKey] ?? {};
   const sphValues = steppedRange(sphMin, sphMax, PRODUCT_SKU_GROUP_POWER_STEP);
 
-  const label =
-    group.name?.trim() ||
-    [group.product.base?.name, group.product.coating?.name]
-      .map((p) => p?.trim())
-      .filter(Boolean)
-      .join(" ") ||
-    "Grouped product";
+  const additions = uniqueSorted(
+    activeMembers.flatMap((m) =>
+      m.variant.addition?.value != null ? [Number(m.variant.addition.value)] : []
+    )
+  );
+  const eyes = [
+    ...new Set(
+      activeMembers.flatMap((m) => (m.variant.eye ? [m.variant.eye] : []))
+    ),
+  ];
 
   return {
-    groupingEnabled: true,
-    mode: "grouped",
-    group: {
-      id: group.id,
-      productId: group.productId,
-      label,
-      primaryVariantId: group.primaryVariantId,
-      sellingPrice: num(group.sellingPrice),
-      axes,
-      sphMin,
-      sphMax,
-      cylMin,
-      cylMax,
-      members: bounds.map((m) => ({
-        variantId: m.variantId,
-        sphMin: m.sphMin,
-        sphMax: m.sphMax,
-        cylMin: m.cylMin,
-        cylMax: m.cylMax,
-        axis: m.axis ?? null,
-      })),
+    ok: true,
+    payload: {
+      group: {
+        id: group.id,
+        productId: group.productId,
+        label: groupLabel(group),
+        primaryVariantId: group.primaryVariantId,
+        sellingPrice: num(group.sellingPrice),
+        axes,
+        sphMin,
+        sphMax,
+        cylMin,
+        cylMax,
+        additions,
+        eyes,
+        members: activeMembers.map((m) => ({
+          variantId: m.variant.id,
+          sphMin: num(m.variant.sphMin),
+          sphMax: num(m.variant.sphMax),
+          cylMin: num(m.variant.cylMin),
+          cylMax: num(m.variant.cylMax),
+          axis: m.variant.axis ?? null,
+          addition:
+            m.variant.addition?.value != null
+              ? Number(m.variant.addition.value)
+              : null,
+          eye: m.variant.eye,
+        })),
+      },
+      sphValues,
+      allowedCylBySph,
+      allowedCylBySphByAxis,
     },
-    sphValues,
-    allowedCylBySph,
-    allowedCylBySphByAxis,
   };
+}
+
+function leftoverRangeCards(
+  variants: RangeCardVariantInput[],
+  groupedKeys: Set<string>
+): GroupedPickerCard[] {
+  return collapseVariantsToRangeCards(variants)
+    .filter((card) => card.isActive && !groupedKeys.has(card.key))
+    .map((card) => {
+      const additions = uniqueSorted(
+        card.children.flatMap((child) =>
+          child.addition?.value != null ? [Number(child.addition.value)] : []
+        )
+      );
+      const eyes = [
+        ...new Set(
+          card.children.flatMap((child) => (child.eye ? [child.eye] : []))
+        ),
+      ];
+      return {
+        kind: "range" as const,
+        key: card.key,
+        powerRangeId: card.powerRangeId,
+        axisId: card.axisId,
+        axis: card.axis,
+        rangeLabel: card.rangeLabel,
+        displaySku: card.displaySku,
+        displayName: card.displayName,
+        representativeVariantId: card.representative.id,
+        childVariantIds: card.childVariantIds,
+        sellingPrice: card.sellingPrice,
+        sphMin: card.representative.sphMin,
+        sphMax: card.representative.sphMax,
+        cylMin: card.representative.cylMin,
+        cylMax: card.representative.cylMax,
+        additions,
+        eyes,
+      };
+    });
+}
+
+export async function getProductPowerPicker(
+  productId: string
+): Promise<GroupedPickerDto> {
+  const groupingEnabled = isProductSkuGroupingEnabled();
+  if (!groupingEnabled) {
+    return { groupingEnabled: false, mode: "legacy_list" };
+  }
+
+  const groups = await prisma.productSkuGroup.findMany({
+    where: { productId, isActive: true },
+    include: groupInclude,
+    orderBy: { createdAt: "asc" },
+  });
+
+  const mode = pickerModeForActiveGroupCount(groups.length);
+  if (mode === "legacy_list") {
+    return { groupingEnabled: true, mode: "legacy_list" };
+  }
+
+  if (mode === "grouped") {
+    const group = groups[0]!;
+    const built = buildGroupedPayload(group);
+    if (!built.ok) {
+      console.warn(
+        `[sku-group-health] ${group.id} ${built.reason}; serving legacy list`
+      );
+      return {
+        groupingEnabled: true,
+        mode: "legacy_list",
+        degraded: {
+          reason: built.reason,
+          productId: group.productId,
+          groupId: group.id,
+          messages: built.messages,
+        },
+      };
+    }
+    return {
+      groupingEnabled: true,
+      mode: "grouped",
+      ...built.payload,
+    };
+  }
+
+  const groupedKeys = new Set<string>();
+  const cards: GroupedPickerCard[] = [];
+  for (const group of groups) {
+    const built = buildGroupedPayload(group);
+    if (!built.ok) {
+      console.warn(
+        `[sku-group-health] ${group.id} ${built.reason}; omitting from cards picker`
+      );
+      continue;
+    }
+    for (const member of group.members) {
+      groupedKeys.add(
+        rangeCardKey(member.variant.powerRangeId, member.variant.axisId)
+      );
+    }
+    cards.push({ kind: "group", ...built.payload });
+  }
+
+  const variants = await prisma.lensProductVariant.findMany({
+    where: { productId, isActive: true },
+    include: {
+      addition: { select: { code: true, value: true } },
+      product: {
+        select: {
+          family: { select: { code: true } },
+          base: { select: { code: true } },
+          material: { select: { code: true } },
+          index: { select: { code: true } },
+          color: { select: { name: true, code: true } },
+          coating: { select: { name: true, code: true } },
+        },
+      },
+    },
+  });
+
+  const rangeInputs: RangeCardVariantInput[] = variants.map((v) => ({
+    id: v.id,
+    productId: v.productId,
+    powerRangeId: v.powerRangeId,
+    axisId: v.axisId,
+    additionId: v.additionId,
+    skuCode: v.skuCode,
+    name: v.name,
+    sphMin: num(v.sphMin),
+    sphMax: num(v.sphMax),
+    cylMin: num(v.cylMin),
+    cylMax: num(v.cylMax),
+    axis: v.axis,
+    eye: v.eye,
+    purchasePrice: num(v.purchasePrice),
+    sellingPrice: num(v.sellingPrice),
+    isActive: v.isActive,
+    rangeLabel: `${num(v.sphMin).toFixed(2)}/${num(v.cylMin).toFixed(2)}`,
+    addition: v.addition
+      ? { code: v.addition.code, value: num(v.addition.value) }
+      : null,
+    product: v.product,
+  }));
+
+  cards.push(...leftoverRangeCards(rangeInputs, groupedKeys));
+
+  return { groupingEnabled: true, mode: "cards", cards };
 }

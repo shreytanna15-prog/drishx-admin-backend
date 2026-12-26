@@ -121,6 +121,23 @@ export type LensProductVariant = {
     progressiveType: LensAttrRef | null;
     attributeSummary: string;
   };
+  rangeCard?: {
+    key: string;
+    powerRangeId: string;
+    axisId: string | null;
+    axis: number | null;
+    rangeLabel: string;
+    childVariantIds: string[];
+    representativeId: string;
+    purchasePrice: number;
+    sellingPrice: number;
+    isActive: boolean;
+    priceMismatch: boolean;
+    statusMixed: boolean;
+    displaySku: string;
+    displayName: string;
+    childCount: number;
+  } | null;
 };
 
 export type LensProduct = {
@@ -147,6 +164,7 @@ export type LensProduct = {
   progressiveType: LensAttrRef | null;
   attributeSummary: string;
   variantCount: number;
+  rangeCount?: number;
   variants: LensProductVariant[];
 };
 
@@ -425,6 +443,8 @@ export type ProductSkuGroupMember = {
   cylMax: number;
   axis: number | null;
   isActive: boolean;
+  powerRangeId?: string;
+  axisId?: string | null;
 };
 
 export type ProductSkuGroup = {
@@ -515,6 +535,76 @@ export function previewProductSkuGroupRequest(
   const q = sp.toString();
   return adminFetch<SkuGroupPreview>(
     `/api/admin/catalog/lens-products/${productId}/sku-group/preview${q ? `?${q}` : ""}`
+  );
+}
+
+export function fetchProductSkuGroups(productId: string) {
+  return adminFetch<{ groups: ProductSkuGroup[] }>(
+    `/api/admin/catalog/lens-products/${productId}/sku-groups`
+  );
+}
+
+export function createProductSkuGroupRequest(
+  productId: string,
+  body: {
+    name?: string | null;
+    sellingPrice: number;
+    primaryVariantId?: string | null;
+    memberVariantIds: string[];
+  }
+) {
+  return adminFetch<{ group: ProductSkuGroup }>(
+    `/api/admin/catalog/lens-products/${productId}/sku-groups`,
+    { method: "POST", body: JSON.stringify(body) }
+  );
+}
+
+export function updateProductSkuGroupByIdRequest(
+  groupId: string,
+  body: {
+    name?: string | null;
+    sellingPrice: number;
+    primaryVariantId?: string | null;
+    memberVariantIds: string[];
+  }
+) {
+  return adminFetch<{ group: ProductSkuGroup }>(
+    `/api/admin/catalog/sku-groups/${groupId}`,
+    { method: "PUT", body: JSON.stringify(body) }
+  );
+}
+
+export function activateProductSkuGroupByIdRequest(groupId: string) {
+  return adminFetch<{ group: ProductSkuGroup }>(
+    `/api/admin/catalog/sku-groups/${groupId}/activate`,
+    { method: "POST" }
+  );
+}
+
+export function deactivateProductSkuGroupByIdRequest(groupId: string) {
+  return adminFetch<{ group: ProductSkuGroup }>(
+    `/api/admin/catalog/sku-groups/${groupId}/deactivate`,
+    { method: "POST" }
+  );
+}
+
+export function deleteProductSkuGroupByIdRequest(groupId: string) {
+  return adminFetch<{ ok: true }>(`/api/admin/catalog/sku-groups/${groupId}`, {
+    method: "DELETE",
+  });
+}
+
+export function previewProductSkuGroupByIdRequest(
+  groupId: string,
+  memberVariantIds?: string[]
+) {
+  const sp = new URLSearchParams();
+  if (memberVariantIds?.length) {
+    sp.set("memberVariantIds", memberVariantIds.join(","));
+  }
+  const q = sp.toString();
+  return adminFetch<SkuGroupPreview>(
+    `/api/admin/catalog/sku-groups/${groupId}/preview${q ? `?${q}` : ""}`
   );
 }
 

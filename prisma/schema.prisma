@@ -1578,7 +1578,7 @@ model LensProduct {
   diameter          LensDiameter?        @relation(fields: [diameterId], references: [id])
   progressiveType   LensProgressiveType? @relation(fields: [progressiveTypeId], references: [id])
   variants          LensProductVariant[]
-  skuGroup          ProductSkuGroup?
+  skuGroups         ProductSkuGroup[]
   storefrontOverrides StorefrontCardProductOverride[]
   supplierProductAliases SupplierProductAlias[]
 
@@ -1595,11 +1595,11 @@ model LensProduct {
   @@index([isActive, updatedAt])
 }
 
-/// Manual same-sell-price multi-range sell card (product grouping V1).
-/// Members are LensProductVariant SKUs under one LensProduct.
+/// Manual same-sell-price multi-range sell card.
+/// A parent may have several groups; a child SKU belongs to at most one group.
 model ProductSkuGroup {
   id               String   @id @default(cuid())
-  productId        String   @unique
+  productId        String
   product          LensProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
   name             String?
   /// Customer-facing list price for the sell card. Required to activate.
@@ -1611,6 +1611,7 @@ model ProductSkuGroup {
   updatedAt        DateTime @updatedAt
   members          ProductSkuGroupMember[]
 
+  @@index([productId])
   @@index([isActive])
 }
 

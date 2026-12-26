@@ -25,8 +25,12 @@ let variantAId: string | null = null;
 let variantBId: string | null = null;
 const createdRangeIds: string[] = [];
 const createdVariantIds: string[] = [];
-/** Other variants we temporarily deactivate so half-group checks stay clean. */
+/** Other variants we temporarily deactivate so picker/activate stay on the throwaway SKUs. */
 const pausedVariantIds: string[] = [];
+let variantCId: string | null = null;
+let variantDId: string | null = null;
+let rangeASph = 20;
+let rangeACyl = 0;
 
 describe("product sku group integration", { skip: !RUN }, () => {
   before(async () => {
@@ -68,8 +72,45 @@ describe("product sku group integration", { skip: !RUN }, () => {
       return created;
     }
 
-    const rangeA = await ensureRange(0, 2, 0, 2);
-    const rangeB = await ensureRange(2.25, 4, 0, 1);
+    const usedRangeIds = new Set(
+      (
+        await prisma.lensProductVariant.findMany({
+          where: { productId: product.id },
+          select: { powerRangeId: true },
+        })
+      ).map((row) => row.powerRangeId)
+    );
+
+    async function unusedNonOverlappingRanges() {
+      const picked: Array<{
+        id: string;
+        sphMin: Prisma.Decimal;
+        sphMax: Prisma.Decimal;
+        cylMin: Prisma.Decimal;
+        cylMax: Prisma.Decimal;
+      }> = [];
+      for (let sph = 20; sph <= 28 && picked.length < 4; sph += 0.5) {
+        const range = await ensureRange(sph, sph, 0, 0);
+        if (usedRangeIds.has(range.id)) continue;
+        picked.push(range);
+        usedRangeIds.add(range.id);
+      }
+      assert.equal(
+        picked.length,
+        4,
+        "need four unused SV power ranges for throwaway group variants"
+      );
+      return picked as [
+        (typeof picked)[0],
+        (typeof picked)[0],
+        (typeof picked)[0],
+        (typeof picked)[0],
+      ];
+    }
+
+    const [rangeA, rangeB, rangeC, rangeD] = await unusedNonOverlappingRanges();
+    rangeASph = Number(rangeA.sphMin);
+    rangeACyl = Number(rangeA.cylMin);
 
     const price = new Prisma.Decimal(170);
     const vA = await prisma.lensProductVariant.create({
@@ -77,7 +118,7 @@ describe("product sku group integration", { skip: !RUN }, () => {
         productId: product.id,
         powerRangeId: rangeA.id,
         skuCode: `${TAG}-A`,
-        name: `${TAG} +2/+2`,
+        name: `${TAG} A`,
         rangeType: "NORMAL",
         sphMin: rangeA.sphMin,
         sphMax: rangeA.sphMax,
@@ -93,7 +134,7 @@ describe("product sku group integration", { skip: !RUN }, () => {
         productId: product.id,
         powerRangeId: rangeB.id,
         skuCode: `${TAG}-B`,
-        name: `${TAG} +4/+1`,
+        name: `${TAG} B`,
         rangeType: "NORMAL",
         sphMin: rangeB.sphMin,
         sphMax: rangeB.sphMax,
@@ -104,16 +145,79 @@ describe("product sku group integration", { skip: !RUN }, () => {
         isActive: true,
       },
     });
+    const vC = await prisma.lensProductVariant.create({
+      data: {
+        productId: product.id,
+        powerRangeId: rangeC.id,
+        skuCode: `${TAG}-C`,
+        name: `${TAG} C`,
+        rangeType: "NORMAL",
+        sphMin: rangeC.sphMin,
+        sphMax: rangeC.sphMax,
+        cylMin: rangeC.cylMin,
+        cylMax: rangeC.cylMax,
+        purchasePrice: new Prisma.Decimal(100),
+        sellingPrice: new Prisma.Decimal(190),
+        isActive: true,
+      },
+    });
+    const vD = await prisma.lensProductVariant.create({
+      data: {
+        productId: product.id,
+        powerRangeId: rangeD.id,
+        skuCode: `${TAG}-D`,
+        name: `${TAG} D`,
+        rangeType: "NORMAL",
+        sphMin: rangeD.sphMin,
+        sphMax: rangeD.sphMax,
+        cylMin: rangeD.cylMin,
+        cylMax: rangeD.cylMax,
+        purchasePrice: new Prisma.Decimal(100),
+        sellingPrice: new Prisma.Decimal(190),
+        isActive: true,
+      },
+    });
     variantAId = vA.id;
     variantBId = vB.id;
-    createdVariantIds.push(vA.id, vB.id);
+    variantCId = vC.id;
+    variantDId = vD.id;
+    createdVariantIds.push(vA.id, vB.id, vC.id, vD.id);
 
-    // Pause other active variants (restore in after) so half-group does not fire.
+    await prisma.lensProductPower.createMany({
+      data: [
+        {
+          lensProductVariantId: vA.id,
+          sph: rangeA.sphMin,
+          cyl: rangeA.cylMin,
+          quantity: 1,
+        },
+        {
+          lensProductVariantId: vB.id,
+          sph: rangeB.sphMin,
+          cyl: rangeB.cylMin,
+          quantity: 1,
+        },
+        {
+          lensProductVariantId: vC.id,
+          sph: rangeC.sphMin,
+          cyl: rangeC.cylMin,
+          quantity: 1,
+        },
+        {
+          lensProductVariantId: vD.id,
+          sph: rangeD.sphMin,
+          cyl: rangeD.cylMin,
+          quantity: 1,
+        },
+      ],
+    });
+
+    // Pause other active variants (restore in after) so picker/activate stay on throwaway SKUs.
     const others = await prisma.lensProductVariant.findMany({
       where: {
         productId: product.id,
         isActive: true,
-        id: { notIn: [vA.id, vB.id] },
+        id: { notIn: [vA.id, vB.id, vC.id, vD.id] },
       },
       select: { id: true },
     });
@@ -156,10 +260,18 @@ describe("product sku group integration", { skip: !RUN }, () => {
     }
   });
 
+  async function clearProductGroups() {
+    const { prisma } = await import("@/app/lib/prisma");
+    if (productId) {
+      await prisma.productSkuGroup.deleteMany({ where: { productId } });
+    }
+  }
+
   it("upsert → preview → activate → picker grouped → resolve → deactivate → legacy", async () => {
     assert.ok(productId);
     assert.ok(variantAId);
     assert.ok(variantBId);
+    await clearProductGroups();
     const pid = productId;
     const vA = variantAId;
     const vB = variantBId;
@@ -203,14 +315,16 @@ describe("product sku group integration", { skip: !RUN }, () => {
     assert.equal(picker.mode, "grouped");
     if (picker.mode === "grouped") {
       assert.equal(picker.group.sellingPrice, 170);
-      assert.ok(picker.sphValues.includes(1));
-      assert.ok((picker.allowedCylBySph["1.00"] ?? []).includes(1));
+      assert.ok(picker.sphValues.includes(rangeASph));
+      assert.ok(
+        (picker.allowedCylBySph[rangeASph.toFixed(2)] ?? []).includes(rangeACyl)
+      );
     }
 
     const resolved = await resolveGroupedPowerSelection({
       productId: pid,
-      sph: 1,
-      cyl: 1,
+      sph: rangeASph,
+      cyl: rangeACyl,
     });
     assert.equal(resolved.variantId, vA);
     assert.ok(resolved.lensProductPowerId);
@@ -221,8 +335,8 @@ describe("product sku group integration", { skip: !RUN }, () => {
       () =>
         resolveGroupedPowerSelection({
           productId: pid,
-          sph: 1,
-          cyl: 3,
+          sph: rangeASph,
+          cyl: rangeACyl + 1,
         }),
       (err: Error & { code?: string }) => err.code === "ILLEGAL_SELECTION"
     );
@@ -248,6 +362,7 @@ describe("product sku group integration", { skip: !RUN }, () => {
 
   it("blocks activate on price mismatch", async () => {
     assert.ok(productId && variantAId && variantBId);
+    await clearProductGroups();
     const { prisma } = await import("@/app/lib/prisma");
     const { upsertProductSkuGroup, activateProductSkuGroup, deleteProductSkuGroup } =
       await import("./product-sku-group-crud");
@@ -278,5 +393,72 @@ describe("product sku group integration", { skip: !RUN }, () => {
       data: { sellingPrice: new Prisma.Decimal(170) },
     });
     await deleteProductSkuGroup(productId!).catch(() => {});
+  });
+
+  it("allows leftover ranges and two active groups with cards picker", async () => {
+    assert.ok(productId && variantAId && variantBId && variantCId && variantDId);
+    await clearProductGroups();
+    const {
+      createProductSkuGroup,
+      activateProductSkuGroupById,
+      deactivateProductSkuGroupById,
+      deleteProductSkuGroupById,
+    } = await import("./product-sku-group-crud");
+    const { getProductPowerPicker } = await import("./product-sku-group-picker");
+    const { resolveGroupedPowerSelection } = await import(
+      "./product-sku-group-resolve"
+    );
+    const { ProductSkuGroupError } = await import("./product-sku-group-errors");
+
+    const groupA = await createProductSkuGroup({
+      productId: productId!,
+      name: `${TAG} group-a`,
+      sellingPrice: 170,
+      primaryVariantId: variantAId,
+      memberVariantIds: [variantAId!, variantBId!],
+    });
+    const groupB = await createProductSkuGroup({
+      productId: productId!,
+      name: `${TAG} group-b`,
+      sellingPrice: 190,
+      primaryVariantId: variantCId,
+      memberVariantIds: [variantCId!, variantDId!],
+    });
+
+    await activateProductSkuGroupById(groupA.id);
+    const oneActive = await getProductPowerPicker(productId!);
+    assert.equal(oneActive.mode, "grouped");
+
+    await activateProductSkuGroupById(groupB.id);
+    const cards = await getProductPowerPicker(productId!);
+    assert.equal(cards.mode, "cards");
+    if (cards.mode === "cards") {
+      assert.equal(cards.cards.filter((c) => c.kind === "group").length, 2);
+    }
+
+    await assert.rejects(
+      () =>
+        resolveGroupedPowerSelection({
+          productId: productId!,
+          sph: rangeASph,
+          cyl: rangeACyl,
+        }),
+      (err: unknown) =>
+        err instanceof ProductSkuGroupError && err.code === "GROUP_REQUIRED"
+    );
+
+    const resolved = await resolveGroupedPowerSelection({
+      productId: productId!,
+      sph: rangeASph,
+      cyl: rangeACyl,
+      groupId: groupA.id,
+    });
+    assert.equal(resolved.groupId, groupA.id);
+    assert.equal(resolved.variantId, variantAId);
+
+    await deactivateProductSkuGroupById(groupA.id);
+    await deactivateProductSkuGroupById(groupB.id);
+    await deleteProductSkuGroupById(groupA.id);
+    await deleteProductSkuGroupById(groupB.id);
   });
 });

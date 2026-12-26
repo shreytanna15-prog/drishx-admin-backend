@@ -13,6 +13,7 @@ import {
 import { ProductSkuGroupError } from "./product-sku-group-errors";
 import { steppedRange } from "./lens-product-range";
 import { buildAxisAwarePreviewCells } from "./product-sku-group-preview-math";
+import { rangeCardKey } from "./catalog-range-card";
 
 const PREVIEW_COLORS = ["#FDE68A", "#FDBA74", "#93C5FD", "#A7F3D0", "#FBCFE8", "#DDD6FE"];
 
@@ -46,7 +47,8 @@ export type SkuGroupPreview = {
 
 export async function previewProductSkuGroup(
   productId: string,
-  memberVariantIds?: string[]
+  memberVariantIds?: string[],
+  groupId?: string
 ): Promise<SkuGroupPreview> {
   const product = await prisma.lensProduct.findUnique({
     where: { id: productId },
@@ -59,13 +61,33 @@ export async function previewProductSkuGroup(
   let ids = memberVariantIds?.map(String).filter(Boolean) ?? [];
 
   if (ids.length === 0) {
-    const group = await prisma.productSkuGroup.findUnique({
-      where: { productId },
-      include: {
-        members: { orderBy: { sortOrder: "asc" }, select: { variantId: true } },
-      },
-    });
-    ids = group?.members.map((m) => m.variantId) ?? [];
+    if (groupId) {
+      const group = await prisma.productSkuGroup.findUnique({
+        where: { id: groupId },
+        include: {
+          members: { orderBy: { sortOrder: "asc" }, select: { variantId: true } },
+        },
+      });
+      if (!group || group.productId !== productId) {
+        throw new ProductSkuGroupError("SKU group not found.", 404, "NOT_FOUND");
+      }
+      ids = group.members.map((m) => m.variantId);
+    } else {
+      const groups = await prisma.productSkuGroup.findMany({
+        where: { productId },
+        include: {
+          members: { orderBy: { sortOrder: "asc" }, select: { variantId: true } },
+        },
+      });
+      if (groups.length > 1) {
+        throw new ProductSkuGroupError(
+          "This product has more than one SKU group.",
+          409,
+          "MULTIPLE_GROUPS"
+        );
+      }
+      ids = groups[0]?.members.map((m) => m.variantId) ?? [];
+    }
   }
 
   if (ids.length === 0) {
@@ -94,8 +116,15 @@ export async function previewProductSkuGroup(
 
   const byId = new Map(variants.map((v) => [v.id, v]));
   const ordered = ids.map((id) => byId.get(id)!);
+  const seenCards = new Set<string>();
+  const rangeOrdered = ordered.filter((v) => {
+    const key = rangeCardKey(v.powerRangeId, v.axisId);
+    if (seenCards.has(key)) return false;
+    seenCards.add(key);
+    return true;
+  });
 
-  const members: SkuGroupMemberBounds[] = ordered.map((v) => ({
+  const members: SkuGroupMemberBounds[] = rangeOrdered.map((v) => ({
     variantId: v.id,
     skuCode: v.skuCode,
     sphMin: num(v.sphMin),
@@ -121,7 +150,7 @@ export async function previewProductSkuGroup(
   const sphValues = steppedRange(sphMin, sphMax, PRODUCT_SKU_GROUP_POWER_STEP);
   const cylValues = steppedRange(cylMin, cylMax, PRODUCT_SKU_GROUP_POWER_STEP);
 
-  const legend = ordered.map((v, i) => ({
+  const legend = rangeOrdered.map((v, i) => ({
     variantId: v.id,
     skuCode: v.skuCode,
     color: PREVIEW_COLORS[i % PREVIEW_COLORS.length]!,

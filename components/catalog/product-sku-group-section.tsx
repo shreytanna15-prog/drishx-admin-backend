@@ -1,21 +1,28 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { AdminApiError } from "@/app/lib/admin-api";
 import {
-  activateProductSkuGroupRequest,
-  deactivateProductSkuGroupRequest,
-  deleteProductSkuGroupRequest,
-  fetchProductSkuGroup,
+  activateProductSkuGroupByIdRequest,
+  createProductSkuGroupRequest,
+  deactivateProductSkuGroupByIdRequest,
+  deleteProductSkuGroupByIdRequest,
+  previewProductSkuGroupByIdRequest,
   previewProductSkuGroupRequest,
-  upsertProductSkuGroupRequest,
+  updateProductSkuGroupByIdRequest,
   type LensProductVariant,
   type ProductSkuGroup,
   type SkuGroupPreview,
 } from "@/app/lib/admin-lens-catalog";
+import {
+  collapseVariantsToRangeCards,
+  rangeCardKey,
+  serializedVariantToRangeInput,
+} from "@/app/lib/catalog/catalog-range-card";
+import { useGetProductSkuGroups } from "@/app/lib/modules/lens-catalog/query/use-get-product-sku-groups";
+import { TableSkeleton } from "@/components/admin-skeletons";
 import { SkuChip } from "@/components/catalog/sku-chip";
-import { moveMember } from "@/app/lib/catalog/move-member";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -49,69 +56,113 @@ type Props = {
   onChanged?: () => void | Promise<void>;
 };
 
-export function ProductSkuGroupSection({
+type RangeCard = ReturnType<typeof collapseVariantsToRangeCards>[number];
+
+function cardLabel(card: { rangeLabel: string; axis: number | null }) {
+  return card.axis == null
+    ? card.rangeLabel
+    : `${card.rangeLabel} · Axis ${card.axis}°`;
+}
+
+function initialMemberKeys(
+  group: ProductSkuGroup | null,
+  variants: LensProductVariant[]
+) {
+  if (!group) return [];
+  return [
+    ...new Set(
+      group.members.flatMap((m) => {
+        const variant = variants.find((v) => v.id === m.variantId);
+        return variant
+          ? [rangeCardKey(variant.powerRangeId, variant.axisId)]
+          : [];
+      })
+    ),
+  ];
+}
+
+function initialPrimaryKey(
+  group: ProductSkuGroup | null,
+  variants: LensProductVariant[],
+  keys: string[]
+) {
+  if (!group) return null;
+  const primary = group.primaryVariantId
+    ? variants.find((v) => v.id === group.primaryVariantId)
+    : null;
+  return primary
+    ? rangeCardKey(primary.powerRangeId, primary.axisId)
+    : (keys[0] ?? null);
+}
+
+function GroupEditor({
   productId,
   productName,
   variants,
+  cards,
+  selectedId,
+  selectedGroup,
+  takenByOtherGroup,
+  onReload,
+  onSelectedId,
   onChanged,
-}: Props) {
-  const [group, setGroup] = useState<ProductSkuGroup | null>(null);
-  const [loading, setLoading] = useState(true);
+}: {
+  productId: string;
+  productName: string;
+  variants: LensProductVariant[];
+  cards: RangeCard[];
+  selectedId: string | "new";
+  selectedGroup: ProductSkuGroup | null;
+  takenByOtherGroup: Map<string, string>;
+  onReload: () => Promise<void>;
+  onSelectedId: (id: string | "new" | null) => void;
+  onChanged?: () => void | Promise<void>;
+}) {
+  const initialKeys = initialMemberKeys(selectedGroup, variants);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [errorLines, setErrorLines] = useState<string[]>([]);
-  const [name, setName] = useState("");
-  const [sellingPrice, setSellingPrice] = useState("");
-  const [memberIds, setMemberIds] = useState<string[]>([]);
-  const [primaryId, setPrimaryId] = useState<string | null>(null);
+  const [name, setName] = useState(
+    selectedId === "new"
+      ? `${productName?.trim() || "SKU"} group`
+      : (selectedGroup?.name ?? "")
+  );
+  const [sellingPrice, setSellingPrice] = useState(
+    selectedId === "new" ? "" : String(selectedGroup?.sellingPrice ?? "")
+  );
+  const [memberCardKeys, setMemberCardKeys] = useState<string[]>(
+    selectedId === "new" ? [] : initialKeys
+  );
+  const [primaryCardKey, setPrimaryCardKey] = useState<string | null>(
+    selectedId === "new"
+      ? null
+      : initialPrimaryKey(selectedGroup, variants, initialKeys)
+  );
   const [preview, setPreview] = useState<SkuGroupPreview | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewAxisKey, setPreviewAxisKey] = useState<string | null>(null);
+  const memberSet = useMemo(() => new Set(memberCardKeys), [memberCardKeys]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError("");
-    setErrorLines([]);
-    try {
-      const res = await fetchProductSkuGroup(productId);
-      const g = res.group;
-      setGroup(g);
-      if (g) {
-        setName(g.name ?? "");
-        setSellingPrice(String(g.sellingPrice));
-        setMemberIds(g.members.map((m) => m.variantId));
-        setPrimaryId(g.primaryVariantId);
-      } else {
-        const label = productName?.trim() || "SKU";
-        setName(`${label} group`);
-        setSellingPrice("");
-        setMemberIds([]);
-        setPrimaryId(null);
-      }
-    } catch (err) {
-      setError(apiMessages(err)[0] ?? "Failed to load SKU group.");
-    } finally {
-      setLoading(false);
-    }
-  }, [productId, productName]);
+  function childIdsForKeys(keys: string[]) {
+    return keys.flatMap((key) => {
+      const card = cards.find((c) => c.key === key);
+      return card?.childVariantIds ?? [];
+    });
+  }
 
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const memberSet = useMemo(() => new Set(memberIds), [memberIds]);
-
-  function toggleMember(variantId: string) {
-    setMemberIds((prev) => {
-      if (prev.includes(variantId)) {
-        const next = prev.filter((id) => id !== variantId);
-        if (primaryId === variantId) {
-          setPrimaryId(next[0] ?? null);
-        }
+  function toggleCard(key: string) {
+    setMemberCardKeys((prev) => {
+      if (prev.includes(key)) {
+        const next = prev.filter((k) => k !== key);
+        if (primaryCardKey === key) setPrimaryCardKey(next[0] ?? null);
         return next;
       }
-      const next = [...prev, variantId];
-      if (!primaryId) setPrimaryId(variantId);
+      const next = [...prev, key];
+      if (!primaryCardKey) setPrimaryCardKey(key);
+      if (!sellingPrice.trim()) {
+        const card = cards.find((c) => c.key === key);
+        if (card) setSellingPrice(String(card.sellingPrice));
+      }
       return next;
     });
   }
@@ -126,21 +177,33 @@ export function ProductSkuGroupSection({
         setError("Group selling price must be greater than zero.");
         return;
       }
-      if (memberIds.length === 0) {
-        setError("Select at least one member SKU.");
+      if (memberCardKeys.length < 2) {
+        setError("Select at least two range cards.");
         return;
       }
-      const res = await upsertProductSkuGroupRequest(productId, {
+      const mismatch = memberCardKeys.some((key) => {
+        const card = cards.find((c) => c.key === key);
+        return Boolean(card?.priceMismatch);
+      });
+      if (mismatch) {
+        setError(
+          "A selected range has mismatched child prices. Save the range prices first."
+        );
+        return;
+      }
+      const primaryCard = cards.find((c) => c.key === primaryCardKey);
+      const payload = {
         name: name.trim() || null,
         sellingPrice: price,
-        primaryVariantId: primaryId,
-        memberVariantIds: memberIds,
-      });
-      setGroup(res.group);
-      setName(res.group.name ?? "");
-      setSellingPrice(String(res.group.sellingPrice));
-      setMemberIds(res.group.members.map((m) => m.variantId));
-      setPrimaryId(res.group.primaryVariantId);
+        primaryVariantId: primaryCard?.representative.id ?? null,
+        memberVariantIds: childIdsForKeys(memberCardKeys),
+      };
+      const res =
+        selectedId !== "new"
+          ? await updateProductSkuGroupByIdRequest(selectedId, payload)
+          : await createProductSkuGroupRequest(productId, payload);
+      await onReload();
+      onSelectedId(res.group.id);
       await onChanged?.();
     } catch (err) {
       const lines = apiMessages(err);
@@ -152,12 +215,13 @@ export function ProductSkuGroupSection({
   }
 
   async function activate() {
+    if (!selectedGroup) return;
     setBusy(true);
     setError("");
     setErrorLines([]);
     try {
-      const res = await activateProductSkuGroupRequest(productId);
-      setGroup(res.group);
+      await activateProductSkuGroupByIdRequest(selectedGroup.id);
+      await onReload();
       await onChanged?.();
     } catch (err) {
       const lines = apiMessages(err);
@@ -169,12 +233,13 @@ export function ProductSkuGroupSection({
   }
 
   async function deactivate() {
+    if (!selectedGroup) return;
     setBusy(true);
     setError("");
     setErrorLines([]);
     try {
-      const res = await deactivateProductSkuGroupRequest(productId);
-      setGroup(res.group);
+      await deactivateProductSkuGroupByIdRequest(selectedGroup.id);
+      await onReload();
       await onChanged?.();
     } catch (err) {
       setError(apiMessages(err)[0] ?? "Deactivate failed.");
@@ -184,20 +249,18 @@ export function ProductSkuGroupSection({
   }
 
   async function remove() {
-    if (!window.confirm("Delete this SKU group? Members stay as variants.")) {
+    if (!selectedGroup) return;
+    if (!window.confirm("Delete this SKU group? Ranges stay on the product.")) {
       return;
     }
     setBusy(true);
     setError("");
     setErrorLines([]);
     try {
-      await deleteProductSkuGroupRequest(productId);
-      setGroup(null);
+      await deleteProductSkuGroupByIdRequest(selectedGroup.id);
+      onSelectedId(null);
       setPreview(null);
-      setMemberIds([]);
-      setPrimaryId(null);
-      setName(`${productName} group`);
-      setSellingPrice("");
+      await onReload();
       await onChanged?.();
     } catch (err) {
       setError(apiMessages(err)[0] ?? "Delete failed.");
@@ -210,10 +273,17 @@ export function ProductSkuGroupSection({
     setPreviewBusy(true);
     setError("");
     try {
-      const res = await previewProductSkuGroupRequest(
-        productId,
-        memberIds.length > 0 ? memberIds : undefined
-      );
+      const ids = childIdsForKeys(memberCardKeys);
+      const res =
+        selectedId !== "new"
+          ? await previewProductSkuGroupByIdRequest(
+              selectedId,
+              ids.length > 0 ? ids : undefined
+            )
+          : await previewProductSkuGroupRequest(
+              productId,
+              ids.length > 0 ? ids : undefined
+            );
       setPreview(res);
     } catch (err) {
       setError(apiMessages(err)[0] ?? "Preview failed.");
@@ -222,77 +292,12 @@ export function ProductSkuGroupSection({
     }
   }
 
-  function seedDraft() {
-    const active = variants.filter((v) => v.isActive);
-    const first = active[0] ?? variants[0];
-    const label = productName?.trim() || "SKU";
-    setName(`${label} group`);
-    setSellingPrice(first ? String(first.sellingPrice) : "");
-    setMemberIds([]);
-    setPrimaryId(null);
-    setGroup({
-      id: "",
-      productId,
-      name: `${label} group`,
-      sellingPrice: first?.sellingPrice ?? 0,
-      isActive: false,
-      primaryVariantId: null,
-      members: [],
-    });
-  }
-
-  if (loading) {
-    return (
-      <section className="mb-6 rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-5">
-        <div className="flex items-center gap-2 text-sm text-(--brand-text-muted)">
-          <Loader2 className="size-4 animate-spin" />
-          Loading SKU group…
-        </div>
-      </section>
-    );
-  }
-
-  if (!group) {
-    return (
-      <section className="mb-6 rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-5">
-        <h2 className="mb-2 text-sm font-extrabold uppercase tracking-[0.14em] text-(--brand-primary)">
-          SKU group
-        </h2>
-        <p className="mb-4 text-sm text-(--brand-text-muted)">
-          No SKU group on this product. Merge same-price ranges into one shop
-          card (e.g. Dreamz +4, +3/+1, +2/+2).
-        </p>
-        {error ? <p className={`${errorBannerClass} mb-3`}>{error}</p> : null}
-        <Button
-          type="button"
-          className="h-9 rounded-xl bg-(--brand-primary) px-3 font-bold text-black"
-          onClick={seedDraft}
-        >
-          Create SKU group
-        </Button>
-      </section>
-    );
-  }
-
   const colorByVariant = new Map(
     (preview?.legend ?? []).map((l) => [l.variantId, l.color])
   );
 
   return (
-    <section className="mb-6 rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-5">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-extrabold uppercase tracking-[0.14em] text-(--brand-primary)">
-          SKU group
-        </h2>
-        <Badge variant={group.isActive ? "default" : "secondary"}>
-          {group.isActive ? "Active" : "Inactive"}
-        </Badge>
-      </div>
-      <p className="mb-4 text-sm text-(--brand-text-muted)">
-        Merge same-price ranges into one shop card. Golden example: Dreamz 1.60
-        BR +4, +3/+1, +2/+2.
-      </p>
-
+    <>
       {(error || errorLines.length > 0) && (
         <div className={`${errorBannerClass} mb-4`}>
           <p className="font-semibold">{error || "Cannot activate"}</p>
@@ -313,7 +318,7 @@ export function ProductSkuGroupSection({
             value={name}
             onChange={(e) => setName(e.target.value)}
             className={inputClass}
-            placeholder="Dreamz 1.60 BR +4, +3/+1, +2/+2"
+            placeholder="Name this group"
           />
         </label>
         <label className="grid gap-1.5">
@@ -329,36 +334,40 @@ export function ProductSkuGroupSection({
 
       <div className="mt-5">
         <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-(--brand-label)">
-          Members
+          Range cards
         </h3>
         <ul className="divide-y divide-(--brand-card-border) rounded-xl border border-(--brand-card-border)">
-          {variants.length === 0 ? (
+          {cards.length === 0 ? (
             <li className="px-3 py-3 text-sm text-(--brand-text-muted)">
-              No variants on this product.
+              No ranges on this product.
             </li>
           ) : (
-            variants.map((v) => {
-              const checked = memberSet.has(v.id);
-              const isPrimary = primaryId === v.id;
+            cards.map((card) => {
+              const taken = takenByOtherGroup.get(card.key);
+              const checked = memberSet.has(card.key);
+              const isPrimary = primaryCardKey === card.key;
               return (
                 <li
-                  key={v.id}
+                  key={card.key}
                   className="flex flex-wrap items-center gap-3 px-3 py-2.5"
                 >
                   <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
                     <input
                       type="checkbox"
                       checked={checked}
-                      onChange={() => toggleMember(v.id)}
+                      disabled={Boolean(taken)}
+                      onChange={() => toggleCard(card.key)}
                       className="size-4 accent-(--brand-primary)"
                     />
-                    <SkuChip sku={v.skuCode} />
-                    <span className="truncate text-sm">{v.name}</span>
+                    <SkuChip sku={card.displaySku} />
+                    <span className="truncate text-sm">{cardLabel(card)}</span>
                   </label>
                   <span className="text-xs tabular-nums text-(--brand-text-muted)">
-                    sell {formatMoney(v.sellingPrice)} · buy{" "}
-                    {formatMoney(v.purchasePrice)}
-                    {!v.isActive ? " · inactive" : ""}
+                    sell {formatMoney(card.sellingPrice)} · buy{" "}
+                    {formatMoney(card.purchasePrice)}
+                    {!card.isActive ? " · inactive" : ""}
+                    {card.priceMismatch ? " · price mismatch" : ""}
+                    {taken ? ` · in ${taken}` : ""}
                   </span>
                   {checked ? (
                     <Button
@@ -366,7 +375,7 @@ export function ProductSkuGroupSection({
                       size="sm"
                       variant={isPrimary ? "default" : "outline"}
                       className="h-8 rounded-lg"
-                      onClick={() => setPrimaryId(v.id)}
+                      onClick={() => setPrimaryCardKey(card.key)}
                     >
                       {isPrimary ? "Primary" : "Set primary"}
                     </Button>
@@ -376,38 +385,6 @@ export function ProductSkuGroupSection({
             })
           )}
         </ul>
-
-        {memberIds.length > 1 ? (
-          <div className="mt-4">
-            <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-(--brand-label)">
-              Member order (saved as sortOrder)
-            </h3>
-            <ol className="divide-y divide-(--brand-card-border) rounded-xl border border-(--brand-card-border)">
-              {memberIds.map((id, i) => {
-                const v = variants.find((x) => x.id === id);
-                const label = v?.skuCode ?? id;
-                return (
-                  <li key={id} className="flex items-center gap-2 px-3 py-1.5">
-                    <span className="w-5 text-xs tabular-nums text-(--brand-text-muted)">{i + 1}.</span>
-                    <span className="min-w-0 flex-1 truncate text-sm">
-                      {v ? (<><SkuChip sku={v.skuCode} /> {v.name}</>) : id}
-                    </span>
-                    <Button type="button" size="sm" variant="outline" className="h-7 w-7 rounded-md p-0"
-                      aria-label={`Move ${label} up`} disabled={i === 0}
-                      onClick={() => setMemberIds((prev) => moveMember(prev, i, -1))}>
-                      ↑
-                    </Button>
-                    <Button type="button" size="sm" variant="outline" className="h-7 w-7 rounded-md p-0"
-                      aria-label={`Move ${label} down`} disabled={i === memberIds.length - 1}
-                      onClick={() => setMemberIds((prev) => moveMember(prev, i, 1))}>
-                      ↓
-                    </Button>
-                  </li>
-                );
-              })}
-            </ol>
-          </div>
-        ) : null}
       </div>
 
       <div className="mt-4 flex flex-wrap gap-2">
@@ -424,23 +401,23 @@ export function ProductSkuGroupSection({
           type="button"
           variant="outline"
           className="h-9 rounded-xl"
-          disabled={previewBusy || memberIds.length === 0}
+          disabled={previewBusy || memberCardKeys.length === 0}
           onClick={() => void runPreview()}
         >
           {previewBusy ? <Loader2 className="size-4 animate-spin" /> : null}
           Preview matrix
         </Button>
-        {group.id && !group.isActive ? (
+        {selectedGroup && !selectedGroup.isActive ? (
           <Button
             type="button"
             className="h-9 rounded-xl bg-(--brand-primary) px-3 font-bold text-black"
-            disabled={busy || memberIds.length < 2}
+            disabled={busy || memberCardKeys.length < 2}
             onClick={() => void activate()}
           >
             Activate
           </Button>
         ) : null}
-        {group.isActive ? (
+        {selectedGroup?.isActive ? (
           <Button
             type="button"
             variant="outline"
@@ -451,12 +428,12 @@ export function ProductSkuGroupSection({
             Deactivate
           </Button>
         ) : null}
-        {group.id ? (
+        {selectedGroup ? (
           <Button
             type="button"
             variant="outline"
             className="h-9 rounded-xl text-red-700 dark:text-red-300"
-            disabled={busy || group.isActive}
+            disabled={busy || selectedGroup.isActive}
             onClick={() => void remove()}
           >
             Delete group
@@ -467,13 +444,14 @@ export function ProductSkuGroupSection({
       {preview && preview.sphValues.length > 0 ? (
         <div className="mt-5 overflow-x-auto rounded-xl border border-(--brand-card-border) p-3">
           <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-(--brand-label)">
-            Preview — legal cells by member
+            Preview — legal cells by range card
           </h3>
           {preview.axes.length > 1 ? (
             <div className="mb-3 flex flex-wrap items-center gap-1.5 text-xs">
               <span className="text-(--brand-text-muted)">Axis:</span>
               {preview.axes.map((a) => {
-                const active = (previewAxisKey ?? preview.axes[0]!.axisKey) === a.axisKey;
+                const active =
+                  (previewAxisKey ?? preview.axes[0]!.axisKey) === a.axisKey;
                 return (
                   <button
                     key={a.axisKey}
@@ -513,7 +491,10 @@ export function ProductSkuGroupSection({
                   SPH↓ / CYL→
                 </th>
                 {preview.cylValues.map((c) => (
-                  <th key={c} className="p-1 font-normal text-(--brand-text-muted)">
+                  <th
+                    key={c}
+                    className="p-1 font-normal text-(--brand-text-muted)"
+                  >
                     {c.toFixed(2)}
                   </th>
                 ))}
@@ -526,12 +507,14 @@ export function ProductSkuGroupSection({
                     {sph.toFixed(2)}
                   </th>
                   {preview.cylValues.map((cyl) => {
-                    const activeAxisKey = previewAxisKey ?? preview.axes[0]?.axisKey ?? "NA";
+                    const activeAxisKey =
+                      previewAxisKey ?? preview.axes[0]?.axisKey ?? "NA";
                     const cell = preview.cells.find(
                       (c) =>
                         c.sph === sph &&
                         c.cyl === cyl &&
-                        (c.axis === null ? "NA" : String(c.axis)) === activeAxisKey
+                        (c.axis === null ? "NA" : String(c.axis)) ===
+                          activeAxisKey
                     );
                     let bg = "transparent";
                     if (cell?.status === "collision") bg = "rgba(248,113,113,0.7)";
@@ -547,7 +530,7 @@ export function ProductSkuGroupSection({
                           cell?.status === "collision"
                             ? `Collision: ${(cell.skuCodes ?? []).join(", ")}`
                             : cell?.status === "ok"
-                              ? cell.variantId ?? ""
+                              ? (cell.variantId ?? "")
                               : "empty"
                         }
                       />
@@ -572,6 +555,144 @@ export function ProductSkuGroupSection({
             </p>
           )}
         </div>
+      ) : null}
+    </>
+  );
+}
+
+export function ProductSkuGroupSection({
+  productId,
+  productName,
+  variants,
+  onChanged,
+}: Props) {
+  const { data, loading, error, refetch } = useGetProductSkuGroups(productId);
+  const groups = useMemo(() => data?.groups ?? [], [data?.groups]);
+  const [selectedId, setSelectedId] = useState<string | "new" | null>(null);
+  const cards = useMemo(
+    () =>
+      collapseVariantsToRangeCards(variants.map(serializedVariantToRangeInput)),
+    [variants]
+  );
+  const effectiveId =
+    selectedId ?? (groups.length > 0 ? groups[0]!.id : null);
+  const selectedGroup =
+    effectiveId && effectiveId !== "new"
+      ? (groups.find((g) => g.id === effectiveId) ?? null)
+      : null;
+
+  const takenByOtherGroup = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const group of groups) {
+      if (group.id === selectedGroup?.id) continue;
+      for (const member of group.members) {
+        const variant = variants.find((v) => v.id === member.variantId);
+        if (!variant) continue;
+        map.set(
+          rangeCardKey(variant.powerRangeId, variant.axisId),
+          group.name || group.id
+        );
+      }
+    }
+    return map;
+  }, [groups, selectedGroup?.id, variants]);
+
+  if (loading) {
+    return (
+      <section className="mb-6 rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-5">
+        <TableSkeleton compact rows={4} columns={3} />
+      </section>
+    );
+  }
+
+  return (
+    <section className="mb-6 rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-5">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-sm font-extrabold uppercase tracking-[0.14em] text-(--brand-primary)">
+          SKU groups
+        </h2>
+        <Button
+          type="button"
+          className="h-9 rounded-xl bg-(--brand-primary) px-3 font-bold text-black"
+          onClick={() => setSelectedId("new")}
+        >
+          Create group
+        </Button>
+      </div>
+      <p className="mb-4 text-sm text-(--brand-text-muted)">
+        A group is two or more same-price range cards on this product. Leftover
+        ranges stay sellable on their own.
+      </p>
+
+      {error ? (
+        <div className={`${errorBannerClass} mb-4`}>{error.message}</div>
+      ) : null}
+
+      {groups.length > 0 ? (
+        <ul className="mb-4 divide-y divide-(--brand-card-border) rounded-xl border border-(--brand-card-border)">
+          {groups.map((group) => {
+            const labels = [
+              ...new Set(
+                group.members.flatMap((m) => {
+                  const variant = variants.find((v) => v.id === m.variantId);
+                  if (!variant) return [];
+                  const card = cards.find(
+                    (c) =>
+                      c.key ===
+                      rangeCardKey(variant.powerRangeId, variant.axisId)
+                  );
+                  return card ? [cardLabel(card)] : [];
+                })
+              ),
+            ];
+            return (
+              <li key={group.id}>
+                <button
+                  type="button"
+                  className={`flex w-full flex-wrap items-center gap-2 px-3 py-2.5 text-left ${
+                    effectiveId === group.id ? "bg-(--brand-primary)/10" : ""
+                  }`}
+                  onClick={() => setSelectedId(group.id)}
+                >
+                  <span className="font-semibold">
+                    {group.name || "Untitled group"}
+                  </span>
+                  <Badge variant={group.isActive ? "default" : "secondary"}>
+                    {group.isActive ? "Active" : "Inactive"}
+                  </Badge>
+                  <span className="text-xs tabular-nums text-(--brand-text-muted)">
+                    ₹{formatMoney(group.sellingPrice)}
+                  </span>
+                  <span className="text-xs text-(--brand-text-muted)">
+                    {labels.join(" · ") || "No ranges"}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="mb-4 text-sm text-(--brand-text-muted)">
+          No SKU groups on this product yet.
+        </p>
+      )}
+
+      {effectiveId === "new" || selectedGroup ? (
+        <GroupEditor
+          key={`${effectiveId}:${selectedGroup?.id ?? "new"}:${groups.map((g) => g.id).join(",")}`}
+          productId={productId}
+          productName={productName}
+          variants={variants}
+          cards={cards}
+          selectedId={effectiveId === "new" ? "new" : selectedGroup!.id}
+          selectedGroup={selectedGroup}
+          takenByOtherGroup={takenByOtherGroup}
+          onReload={async () => {
+            await refetch();
+          }}
+          onSelectedId={setSelectedId}
+          onChanged={onChanged}
+        />
       ) : null}
     </section>
   );

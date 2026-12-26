@@ -8,6 +8,7 @@ import {
   searchAdminCatalogPowers,
   formatMoney,
   type AdminCatalogPowerHit,
+  type AdminGroupedPickerCard,
   type AdminGroupedPickerDto,
 } from "@/app/lib/admin-orders";
 import { snapCylForSph } from "@/app/lib/product-sku-group-snap";
@@ -59,12 +60,37 @@ export function AdminCreateOrderShopBrowse({ onPickPower }: Props) {
   const [groupSph, setGroupSph] = useState(0);
   const [groupCyl, setGroupCyl] = useState(0);
   const [groupAxis, setGroupAxis] = useState<number | null>(null);
+  const [groupAddition, setGroupAddition] = useState<number | null>(null);
+  const [groupEye, setGroupEye] = useState<string | null>(null);
   const [groupAvailable, setGroupAvailable] = useState<number | null>(null);
+  const [selectedSellCard, setSelectedSellCard] = useState<string | null>(null);
   const [qty, setQty] = useState(1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const grouped = picker?.mode === "grouped" ? picker : null;
+  const cardsMode = picker?.mode === "cards" ? picker : null;
+  const selectedGroupCard =
+    cardsMode?.cards.find(
+      (c): c is Extract<AdminGroupedPickerCard, { kind: "group" }> =>
+        c.kind === "group" && c.group.id === selectedSellCard
+    ) ?? null;
+  const selectedRangeCard =
+    cardsMode?.cards.find(
+      (c): c is Extract<AdminGroupedPickerCard, { kind: "range" }> =>
+        c.kind === "range" && c.key === selectedSellCard
+    ) ?? null;
+  const grouped = useMemo(() => {
+    if (picker?.mode === "grouped") return picker;
+    if (!selectedGroupCard) return null;
+    return {
+      groupingEnabled: true as const,
+      mode: "grouped" as const,
+      group: selectedGroupCard.group,
+      sphValues: selectedGroupCard.sphValues,
+      allowedCylBySph: selectedGroupCard.allowedCylBySph,
+      allowedCylBySphByAxis: selectedGroupCard.allowedCylBySphByAxis,
+    };
+  }, [picker, selectedGroupCard]);
   const groupAllowed = useMemo(() => {
     if (!grouped) return {} as Record<string, number[]>;
     if (groupAxis == null) return grouped.allowedCylBySph;
@@ -145,12 +171,17 @@ export function AdminCreateOrderShopBrowse({ onPickPower }: Props) {
       setPickPower(null);
       setPicker(null);
       setGroupAvailable(null);
+      setSelectedSellCard(null);
+      setGroupAddition(null);
+      setGroupEye(null);
       try {
         const pickerRes = await fetchAdminProductPowerPicker(p.productId);
         setPicker(pickerRes);
         if (pickerRes.mode === "grouped") {
           const axis = pickerRes.group.axes[0] ?? null;
           setGroupAxis(axis);
+          setGroupAddition(pickerRes.group.additions?.[0] ?? null);
+          setGroupEye(pickerRes.group.eyes?.[0] ?? null);
           const map =
             axis == null
               ? pickerRes.allowedCylBySph
@@ -163,6 +194,11 @@ export function AdminCreateOrderShopBrowse({ onPickPower }: Props) {
           const cyls = map[sph.toFixed(2)] ?? [];
           setGroupSph(sph);
           setGroupCyl(cyls[0] ?? 0);
+          setPowers([]);
+          setStep("powers");
+          return;
+        }
+        if (pickerRes.mode === "cards") {
           setPowers([]);
           setStep("powers");
           return;
@@ -193,6 +229,9 @@ export function AdminCreateOrderShopBrowse({ onPickPower }: Props) {
           sph: groupSph,
           cyl: groupCyl,
           axis: groupAxis,
+          groupId: grouped.group.id,
+          addition: groupAddition,
+          eye: groupEye,
         });
         if (!cancelled) setGroupAvailable(res.available);
       } catch {
@@ -202,14 +241,79 @@ export function AdminCreateOrderShopBrowse({ onPickPower }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [grouped, product, groupSph, groupCyl, groupAxis]);
+  }, [grouped, product, groupSph, groupCyl, groupAxis, groupAddition, groupEye]);
+
+  async function openGroupCard(
+    card: Extract<AdminGroupedPickerCard, { kind: "group" }>
+  ) {
+    setSelectedSellCard(card.group.id);
+    const axis = card.group.axes[0] ?? null;
+    setGroupAxis(axis);
+    setGroupAddition(card.group.additions?.[0] ?? null);
+    setGroupEye(card.group.eyes?.[0] ?? null);
+    const map =
+      axis == null
+        ? card.allowedCylBySph
+        : card.allowedCylBySphByAxis?.[String(axis)] ?? card.allowedCylBySph;
+    const sphs = card.sphValues.filter(
+      (s) => (map[s.toFixed(2)] ?? []).length > 0
+    );
+    const sph = sphs[0] ?? card.sphValues[0] ?? 0;
+    const cyls = map[sph.toFixed(2)] ?? [];
+    setGroupSph(sph);
+    setGroupCyl(cyls[0] ?? 0);
+    setPowers([]);
+  }
+
+  async function openRangeCard(
+    card: Extract<AdminGroupedPickerCard, { kind: "range" }>,
+    addition: number | null,
+    eye: string | null
+  ) {
+    if (!product) return;
+    setSelectedSellCard(card.key);
+    setGroupAddition(addition ?? card.additions[0] ?? null);
+    setGroupEye(eye ?? card.eyes[0] ?? null);
+    setLoading(true);
+    setError(null);
+    setPickPower(null);
+    try {
+      const res = await searchAdminCatalogPowers({
+        productId: product.productId,
+        limit: 100,
+      });
+      const add = addition ?? card.additions[0] ?? null;
+      const nextEye = eye ?? card.eyes[0] ?? null;
+      const childIds = new Set(card.childVariantIds);
+      setPowers(
+        res.items.filter((hit) => {
+          if (!childIds.has(hit.variantId)) return false;
+          if (add != null && hit.addition != null && hit.addition !== add) {
+            return false;
+          }
+          if (nextEye && hit.eye && hit.eye !== nextEye) return false;
+          return true;
+        })
+      );
+    } catch {
+      setError("Could not load powers for that range.");
+    } finally {
+      setLoading(false);
+    }
+  }
 
   function goBack() {
     setError(null);
     setPickPower(null);
     if (step === "powers") {
+      if (cardsMode && selectedSellCard) {
+        setSelectedSellCard(null);
+        setPowers([]);
+        return;
+      }
       setProduct(null);
       setPowers([]);
+      setSelectedSellCard(null);
       setStep("products");
       return;
     }
@@ -351,6 +455,44 @@ export function AdminCreateOrderShopBrowse({ onPickPower }: Props) {
               <p className="text-sm font-bold text-(--brand-text)">
                 {formatMoney(grouped.group.sellingPrice)} / pair
               </p>
+              {(grouped.group.additions?.length ?? 0) > 1 ? (
+                <label className="block text-xs font-semibold text-(--brand-label)">
+                  ADD
+                  <select
+                    className="mt-1 h-10 w-full rounded-xl border border-(--brand-card-border) bg-(--brand-card) px-2"
+                    value={groupAddition ?? ""}
+                    onChange={(e) =>
+                      setGroupAddition(
+                        e.target.value === "" ? null : Number(e.target.value)
+                      )
+                    }
+                  >
+                    {(grouped.group.additions ?? []).map((add) => (
+                      <option key={add} value={add}>
+                        {add}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {(grouped.group.eyes?.length ?? 0) > 1 ? (
+                <label className="block text-xs font-semibold text-(--brand-label)">
+                  Eye
+                  <select
+                    className="mt-1 h-10 w-full rounded-xl border border-(--brand-card-border) bg-(--brand-card) px-2"
+                    value={groupEye ?? ""}
+                    onChange={(e) =>
+                      setGroupEye(e.target.value === "" ? null : e.target.value)
+                    }
+                  >
+                    {(grouped.group.eyes ?? []).map((eye) => (
+                      <option key={eye} value={eye}>
+                        {eye}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
               {grouped.group.axes.length > 1 ? (
                 <div className="flex flex-wrap gap-2">
                   {grouped.group.axes.map((a) => (
@@ -442,6 +584,9 @@ export function AdminCreateOrderShopBrowse({ onPickPower }: Props) {
                           sph: groupSph,
                           cyl: groupCyl,
                           axis: groupAxis,
+                          groupId: grouped.group.id,
+                          addition: groupAddition,
+                          eye: groupEye,
                         });
                         if (!res.lensProductPowerId) {
                           setError("This power is not stocked yet. Pick another power.");
@@ -476,8 +621,91 @@ export function AdminCreateOrderShopBrowse({ onPickPower }: Props) {
                 </Button>
               </div>
             </div>
+          ) : cardsMode && !selectedSellCard ? (
+            <ul className="space-y-2">
+              {cardsMode.cards.map((sellCard) => (
+                <li key={sellCard.kind === "group" ? sellCard.group.id : sellCard.key}>
+                  <button
+                    type="button"
+                    className="w-full rounded-xl border border-(--brand-card-border) px-3 py-2 text-left text-sm hover:bg-(--brand-primary)/5"
+                    onClick={() => {
+                      if (sellCard.kind === "group") {
+                        void openGroupCard(sellCard);
+                      } else {
+                        void openRangeCard(
+                          sellCard,
+                          sellCard.additions[0] ?? null,
+                          sellCard.eyes[0] ?? null
+                        );
+                      }
+                    }}
+                  >
+                    <div className="font-semibold text-(--brand-text)">
+                      {sellCard.kind === "group"
+                        ? sellCard.group.label
+                        : sellCard.displayName}
+                    </div>
+                    <div className="text-xs text-(--brand-text-muted)">
+                      {sellCard.kind === "group"
+                        ? `Group · ${formatMoney(sellCard.group.sellingPrice)} / pair`
+                        : `${sellCard.rangeLabel}${
+                            sellCard.axis != null ? ` · Axis ${sellCard.axis}°` : ""
+                          } · ${formatMoney(sellCard.sellingPrice)} / pair`}
+                    </div>
+                  </button>
+                </li>
+              ))}
+              {cardsMode.cards.length === 0 ? (
+                <li className="text-sm text-(--brand-text-muted)">
+                  No sell cards for this product.
+                </li>
+              ) : null}
+            </ul>
           ) : (
             <>
+          {selectedRangeCard ? (
+            <div className="flex flex-wrap gap-3">
+              {selectedRangeCard.additions.length > 1 ? (
+                <label className="block text-xs font-semibold text-(--brand-label)">
+                  ADD
+                  <select
+                    className="mt-1 h-10 rounded-xl border border-(--brand-card-border) bg-(--brand-card) px-2"
+                    value={groupAddition ?? ""}
+                    onChange={(e) => {
+                      const next =
+                        e.target.value === "" ? null : Number(e.target.value);
+                      void openRangeCard(selectedRangeCard, next, groupEye);
+                    }}
+                  >
+                    {selectedRangeCard.additions.map((add) => (
+                      <option key={add} value={add}>
+                        {add}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {selectedRangeCard.eyes.length > 1 ? (
+                <label className="block text-xs font-semibold text-(--brand-label)">
+                  Eye
+                  <select
+                    className="mt-1 h-10 rounded-xl border border-(--brand-card-border) bg-(--brand-card) px-2"
+                    value={groupEye ?? ""}
+                    onChange={(e) => {
+                      const next = e.target.value === "" ? null : e.target.value;
+                      void openRangeCard(selectedRangeCard, groupAddition, next);
+                    }}
+                  >
+                    {selectedRangeCard.eyes.map((eye) => (
+                      <option key={eye} value={eye}>
+                        {eye}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+            </div>
+          ) : null}
           <div className="flex gap-2">
             <Input
               value={powerFilter}
@@ -490,8 +718,26 @@ export function AdminCreateOrderShopBrowse({ onPickPower }: Props) {
               variant="outline"
               className="h-10 rounded-xl"
               onClick={() => {
-                setPowerQuery(powerFilter.trim());
-                void loadPowers(product, powerFilter.trim());
+                const q = powerFilter.trim();
+                setPowerQuery(q);
+                if (selectedRangeCard) {
+                  setPowers((prev) =>
+                    q
+                      ? prev.filter((hit) =>
+                          powerDisplay(hit).toLowerCase().includes(q.toLowerCase())
+                        )
+                      : prev
+                  );
+                  if (!q) {
+                    void openRangeCard(
+                      selectedRangeCard,
+                      groupAddition,
+                      groupEye
+                    );
+                  }
+                  return;
+                }
+                void loadPowers(product, q);
               }}
             >
               Apply

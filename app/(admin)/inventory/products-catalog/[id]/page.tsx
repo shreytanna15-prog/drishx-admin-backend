@@ -125,7 +125,7 @@ function LensProductParentHub() {
   return (
     <AdminPage
       title={product.attributeSummary}
-      subtitle={`Parent · ${product.variantCount} variant(s)`}
+      subtitle={`Parent · ${product.rangeCount ?? product.variantCount} range(s)`}
     >
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Button asChild variant="ghost" className="h-9 gap-1.5 px-2">

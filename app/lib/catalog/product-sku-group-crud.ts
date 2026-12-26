@@ -1,9 +1,10 @@
 /**
- * CRUD for ProductSkuGroup (admin).
+ * CRUD for ProductSkuGroup (admin). Multiple groups per product.
  */
 
 import { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
+import { rangeCardKey } from "./catalog-range-card";
 import { assertGroupActivatable } from "./product-sku-group-activate";
 import { ProductSkuGroupError } from "./product-sku-group-errors";
 import { buildSkuGroupCellIndex } from "./product-sku-group-cell-index";
@@ -36,6 +37,8 @@ const groupInclude = {
           isActive: true,
           additionId: true,
           eye: true,
+          powerRangeId: true,
+          axisId: true,
         },
       },
     },
@@ -68,27 +71,199 @@ export function serializeGroup(
       cylMax: num(m.variant.cylMax),
       axis: m.variant.axis,
       isActive: m.variant.isActive,
+      powerRangeId: m.variant.powerRangeId,
+      axisId: m.variant.axisId,
     })),
   };
 }
 
-export async function getProductSkuGroup(productId: string) {
-  const group = await prisma.productSkuGroup.findUnique({
+function memberActivateInput(
+  v: Prisma.ProductSkuGroupGetPayload<{
+    include: typeof groupInclude;
+  }>["members"][number]["variant"]
+) {
+  return {
+    variantId: v.id,
+    productId: v.productId,
+    skuCode: v.skuCode,
+    sphMin: num(v.sphMin),
+    sphMax: num(v.sphMax),
+    cylMin: num(v.cylMin),
+    cylMax: num(v.cylMax),
+    axis: v.axis,
+    isActive: v.isActive,
+    sellingPrice: num(v.sellingPrice),
+    additionId: v.additionId,
+    eye: v.eye,
+    powerRangeId: v.powerRangeId,
+    axisId: v.axisId,
+  };
+}
+
+async function productVariantsForActivate(productId: string) {
+  return prisma.lensProductVariant.findMany({
+    where: { productId },
+    select: {
+      id: true,
+      powerRangeId: true,
+      axisId: true,
+      isActive: true,
+    },
+  });
+}
+
+async function expandMemberIdsToRangeSiblings(
+  productId: string,
+  ids: string[]
+): Promise<string[]> {
+  const selected = await prisma.lensProductVariant.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, productId: true, powerRangeId: true, axisId: true },
+  });
+  if (selected.length !== ids.length) {
+    throw new ProductSkuGroupError(
+      "One or more variants were not found.",
+      400,
+      "VALIDATION"
+    );
+  }
+  for (const v of selected) {
+    if (v.productId !== productId) {
+      throw new ProductSkuGroupError(
+        `Variant belongs to another product.`,
+        400,
+        "WRONG_PRODUCT"
+      );
+    }
+  }
+  const cards = new Set(
+    selected.map((v) => rangeCardKey(v.powerRangeId, v.axisId))
+  );
+  const all = await prisma.lensProductVariant.findMany({
+    where: { productId },
+    select: { id: true, powerRangeId: true, axisId: true, skuCode: true },
+    orderBy: { skuCode: "asc" },
+  });
+  return all
+    .filter((v) => cards.has(rangeCardKey(v.powerRangeId, v.axisId)))
+    .map((v) => v.id);
+}
+
+function defaultGroupName(
+  variants: Array<{ rangeLabel?: string; sphMin: Prisma.Decimal | number; cylMin: Prisma.Decimal | number; axis: number | null }>
+) {
+  const labels = [
+    ...new Set(
+      variants.map((v) => {
+        const range = `${num(v.sphMin)}/${num(v.cylMin)}`;
+        return v.axis != null ? `${range} ${Math.trunc(v.axis)}` : range;
+      })
+    ),
+  ];
+  return labels.join(" + ") || "SKU group";
+}
+
+export async function listProductSkuGroups(productId: string) {
+  const groups = await prisma.productSkuGroup.findMany({
     where: { productId },
     include: groupInclude,
+    orderBy: { createdAt: "asc" },
   });
-  return group ? serializeGroup(group) : null;
+  return groups.map(serializeGroup);
+}
+
+export async function getProductSkuGroupById(groupId: string) {
+  const group = await prisma.productSkuGroup.findUnique({
+    where: { id: groupId },
+    include: groupInclude,
+  });
+  if (!group) {
+    throw new ProductSkuGroupError("SKU group not found.", 404, "NOT_FOUND");
+  }
+  return serializeGroup(group);
+}
+
+/** Legacy product-scoped GET: one group, none, or 409 if several exist. */
+export async function getProductSkuGroup(productId: string) {
+  const groups = await prisma.productSkuGroup.findMany({
+    where: { productId },
+    include: groupInclude,
+    orderBy: { createdAt: "asc" },
+  });
+  if (groups.length === 0) return null;
+  if (groups.length > 1) {
+    throw new ProductSkuGroupError(
+      "This product has more than one SKU group.",
+      409,
+      "MULTIPLE_GROUPS"
+    );
+  }
+  return serializeGroup(groups[0]!);
 }
 
 export type UpsertSkuGroupInput = {
   productId: string;
+  groupId?: string;
   name?: string | null;
   sellingPrice: number;
   primaryVariantId?: string | null;
   memberVariantIds: string[];
 };
 
+async function assertMembersAvailable(
+  productId: string,
+  ids: string[],
+  groupId?: string
+) {
+  const taken = await prisma.productSkuGroupMember.findMany({
+    where: {
+      variantId: { in: ids },
+      ...(groupId ? { groupId: { not: groupId } } : {}),
+    },
+    include: {
+      group: { select: { id: true, productId: true } },
+      variant: { select: { skuCode: true } },
+    },
+  });
+  if (taken.length > 0) {
+    throw new ProductSkuGroupError(
+      `SKU ${taken[0]!.variant.skuCode} is already in another group.`,
+      409,
+      "VARIANT_IN_OTHER_GROUP"
+    );
+  }
+  void productId;
+}
+
+export async function createProductSkuGroup(input: UpsertSkuGroupInput) {
+  return saveProductSkuGroup({ ...input, groupId: undefined, createOnly: true });
+}
+
 export async function upsertProductSkuGroup(input: UpsertSkuGroupInput) {
+  if (input.groupId) {
+    return saveProductSkuGroup({ ...input, createOnly: false });
+  }
+  const existing = await prisma.productSkuGroup.findMany({
+    where: { productId: input.productId },
+    select: { id: true },
+  });
+  if (existing.length > 1) {
+    throw new ProductSkuGroupError(
+      "This product has more than one SKU group.",
+      409,
+      "MULTIPLE_GROUPS"
+    );
+  }
+  return saveProductSkuGroup({
+    ...input,
+    groupId: existing[0]?.id,
+    createOnly: existing.length === 0,
+  });
+}
+
+async function saveProductSkuGroup(
+  input: UpsertSkuGroupInput & { createOnly: boolean }
+) {
   const product = await prisma.lensProduct.findUnique({
     where: { id: input.productId },
     select: { id: true },
@@ -105,15 +280,16 @@ export async function upsertProductSkuGroup(input: UpsertSkuGroupInput) {
     );
   }
 
-  const ids = [...new Set(input.memberVariantIds.map(String))];
-  if (ids.length === 0) {
+  const rawIds = [...new Set(input.memberVariantIds.map(String))];
+  if (rawIds.length === 0) {
     throw new ProductSkuGroupError(
-      "Select at least one member SKU.",
+      "Select at least one member range.",
       400,
       "VALIDATION"
     );
   }
 
+  const ids = await expandMemberIdsToRangeSiblings(input.productId, rawIds);
   const variants = await prisma.lensProductVariant.findMany({
     where: { id: { in: ids } },
   });
@@ -124,64 +300,67 @@ export async function upsertProductSkuGroup(input: UpsertSkuGroupInput) {
       "VALIDATION"
     );
   }
-  for (const v of variants) {
-    if (v.productId !== input.productId) {
-      throw new ProductSkuGroupError(
-        `Variant ${v.skuCode} belongs to another product.`,
-        400,
-        "WRONG_PRODUCT"
-      );
-    }
-  }
 
-  // Reject if any variant already in another product's group
-  const taken = await prisma.productSkuGroupMember.findMany({
-    where: {
-      variantId: { in: ids },
-      group: { productId: { not: input.productId } },
-    },
-    include: { group: { select: { productId: true } }, variant: { select: { skuCode: true } } },
-  });
-  if (taken.length > 0) {
-    throw new ProductSkuGroupError(
-      `SKU ${taken[0]!.variant.skuCode} is already in another group.`,
-      409,
-      "VARIANT_IN_OTHER_GROUP"
-    );
+  let existing = input.groupId
+    ? await prisma.productSkuGroup.findUnique({
+        where: { id: input.groupId },
+        include: groupInclude,
+      })
+    : null;
+  if (input.groupId && !existing) {
+    throw new ProductSkuGroupError("SKU group not found.", 404, "NOT_FOUND");
   }
-
-  if (input.primaryVariantId && !ids.includes(input.primaryVariantId)) {
+  if (existing && existing.productId !== input.productId) {
     throw new ProductSkuGroupError(
-      "Primary variant must be one of the group members.",
+      "SKU group belongs to another product.",
       400,
-      "INVALID_PRIMARY_VARIANT"
+      "WRONG_PRODUCT"
     );
   }
+  if (input.createOnly) existing = null;
 
-  const existing = await prisma.productSkuGroup.findUnique({
-    where: { productId: input.productId },
-    include: groupInclude,
-  });
+  await assertMembersAvailable(input.productId, ids, existing?.id);
 
-  // No silent default to the first member: keep the existing primary if it is
-  // still a member, otherwise leave it null (picker uses member order).
-  const primaryVariantId = input.primaryVariantId
-    ?? (existing?.primaryVariantId && ids.includes(existing.primaryVariantId)
-      ? existing.primaryVariantId
-      : null);
+  let primaryVariantId: string | null = null;
+  if (input.primaryVariantId) {
+    if (ids.includes(input.primaryVariantId)) {
+      primaryVariantId = input.primaryVariantId;
+    } else {
+      const primary = await prisma.lensProductVariant.findUnique({
+        where: { id: input.primaryVariantId },
+        select: { productId: true, powerRangeId: true, axisId: true },
+      });
+      const match = primary
+        ? variants.find(
+            (v) =>
+              rangeCardKey(v.powerRangeId, v.axisId) ===
+              rangeCardKey(primary.powerRangeId, primary.axisId)
+          )
+        : null;
+      if (!primary || primary.productId !== input.productId || !match) {
+        throw new ProductSkuGroupError(
+          "Primary variant must be one of the group members.",
+          400,
+          "INVALID_PRIMARY_VARIANT"
+        );
+      }
+      primaryVariantId = match.id;
+    }
+  } else if (
+    existing?.primaryVariantId &&
+    ids.includes(existing.primaryVariantId)
+  ) {
+    primaryVariantId = existing.primaryVariantId;
+  }
 
-  // If currently active, validate the would-be state before writing
   if (existing?.isActive) {
-    const activeOnProduct = await prisma.lensProductVariant.findMany({
-      where: { productId: input.productId, isActive: true },
-      select: { id: true },
-    });
+    const productVariants = await productVariantsForActivate(input.productId);
     const byId = new Map(variants.map((v) => [v.id, v]));
     const check = assertGroupActivatable({
       productId: input.productId,
       sellingPrice: input.sellingPrice,
       primaryVariantId,
-      activeProductVariantIds: activeOnProduct.map((v) => v.id),
+      productVariants,
       members: ids.map((id) => {
         const v = byId.get(id)!;
         return {
@@ -197,6 +376,8 @@ export async function upsertProductSkuGroup(input: UpsertSkuGroupInput) {
           sellingPrice: num(v.sellingPrice),
           additionId: v.additionId,
           eye: v.eye,
+          powerRangeId: v.powerRangeId,
+          axisId: v.axisId,
         };
       }),
     });
@@ -213,12 +394,14 @@ export async function upsertProductSkuGroup(input: UpsertSkuGroupInput) {
     }
   }
 
+  const name = input.name?.trim() || defaultGroupName(variants);
+
   const group = await prisma.$transaction(async (tx) => {
     const row = existing
       ? await tx.productSkuGroup.update({
           where: { id: existing.id },
           data: {
-            name: input.name?.trim() || null,
+            name,
             sellingPrice: dec(input.sellingPrice),
             primaryVariantId,
           },
@@ -226,7 +409,7 @@ export async function upsertProductSkuGroup(input: UpsertSkuGroupInput) {
       : await tx.productSkuGroup.create({
           data: {
             productId: input.productId,
-            name: input.name?.trim() || null,
+            name,
             sellingPrice: dec(input.sellingPrice),
             primaryVariantId,
             isActive: false,
@@ -251,39 +434,43 @@ export async function upsertProductSkuGroup(input: UpsertSkuGroupInput) {
   return serializeGroup(group);
 }
 
-export async function activateProductSkuGroup(productId: string) {
+async function loadGroupForProductAction(productIdOrGroupId: string) {
+  const byId = await prisma.productSkuGroup.findUnique({
+    where: { id: productIdOrGroupId },
+    include: groupInclude,
+  });
+  if (byId) return byId;
+  const groups = await prisma.productSkuGroup.findMany({
+    where: { productId: productIdOrGroupId },
+    include: groupInclude,
+  });
+  if (groups.length === 0) return null;
+  if (groups.length > 1) {
+    throw new ProductSkuGroupError(
+      "This product has more than one SKU group.",
+      409,
+      "MULTIPLE_GROUPS"
+    );
+  }
+  return groups[0]!;
+}
+
+export async function activateProductSkuGroupById(groupId: string) {
   const group = await prisma.productSkuGroup.findUnique({
-    where: { productId },
+    where: { id: groupId },
     include: groupInclude,
   });
   if (!group) {
-    throw new ProductSkuGroupError("No SKU group on this product.", 404, "NOT_FOUND");
+    throw new ProductSkuGroupError("SKU group not found.", 404, "NOT_FOUND");
   }
 
-  const activeOnProduct = await prisma.lensProductVariant.findMany({
-    where: { productId, isActive: true },
-    select: { id: true },
-  });
-
+  const productVariants = await productVariantsForActivate(group.productId);
   const check = assertGroupActivatable({
-    productId,
+    productId: group.productId,
     sellingPrice: num(group.sellingPrice),
     primaryVariantId: group.primaryVariantId,
-    activeProductVariantIds: activeOnProduct.map((v) => v.id),
-    members: group.members.map((m) => ({
-      variantId: m.variantId,
-      productId: m.variant.productId,
-      skuCode: m.variant.skuCode,
-      sphMin: num(m.variant.sphMin),
-      sphMax: num(m.variant.sphMax),
-      cylMin: num(m.variant.cylMin),
-      cylMax: num(m.variant.cylMax),
-      axis: m.variant.axis,
-      isActive: m.variant.isActive,
-      sellingPrice: num(m.variant.sellingPrice),
-      additionId: m.variant.additionId,
-      eye: m.variant.eye,
-    })),
+    productVariants,
+    members: group.members.map((m) => memberActivateInput(m.variant)),
   });
 
   if (!check.ok) {
@@ -306,13 +493,13 @@ export async function activateProductSkuGroup(productId: string) {
   return serializeGroup(updated);
 }
 
-export async function deactivateProductSkuGroup(productId: string) {
+export async function deactivateProductSkuGroupById(groupId: string) {
   const group = await prisma.productSkuGroup.findUnique({
-    where: { productId },
+    where: { id: groupId },
     include: groupInclude,
   });
   if (!group) {
-    throw new ProductSkuGroupError("No SKU group on this product.", 404, "NOT_FOUND");
+    throw new ProductSkuGroupError("SKU group not found.", 404, "NOT_FOUND");
   }
   const updated = await prisma.productSkuGroup.update({
     where: { id: group.id },
@@ -322,13 +509,13 @@ export async function deactivateProductSkuGroup(productId: string) {
   return serializeGroup(updated);
 }
 
-export async function deleteProductSkuGroup(productId: string) {
+export async function deleteProductSkuGroupById(groupId: string) {
   const group = await prisma.productSkuGroup.findUnique({
-    where: { productId },
+    where: { id: groupId },
     select: { id: true, isActive: true },
   });
   if (!group) {
-    throw new ProductSkuGroupError("No SKU group on this product.", 404, "NOT_FOUND");
+    throw new ProductSkuGroupError("SKU group not found.", 404, "NOT_FOUND");
   }
   if (group.isActive) {
     throw new ProductSkuGroupError(
@@ -341,6 +528,30 @@ export async function deleteProductSkuGroup(productId: string) {
   return { ok: true as const };
 }
 
+export async function activateProductSkuGroup(productId: string) {
+  const group = await loadGroupForProductAction(productId);
+  if (!group) {
+    throw new ProductSkuGroupError("No SKU group on this product.", 404, "NOT_FOUND");
+  }
+  return activateProductSkuGroupById(group.id);
+}
+
+export async function deactivateProductSkuGroup(productId: string) {
+  const group = await loadGroupForProductAction(productId);
+  if (!group) {
+    throw new ProductSkuGroupError("No SKU group on this product.", 404, "NOT_FOUND");
+  }
+  return deactivateProductSkuGroupById(group.id);
+}
+
+export async function deleteProductSkuGroup(productId: string) {
+  const group = await loadGroupForProductAction(productId);
+  if (!group) {
+    throw new ProductSkuGroupError("No SKU group on this product.", 404, "NOT_FOUND");
+  }
+  return deleteProductSkuGroupById(group.id);
+}
+
 /** Guard: variant is member of an active group. */
 export async function assertVariantNotLockedByActiveGroup(
   variantId: string,
@@ -348,7 +559,10 @@ export async function assertVariantNotLockedByActiveGroup(
 ): Promise<void> {
   const member = await prisma.productSkuGroupMember.findUnique({
     where: { variantId },
-    include: { group: { select: { isActive: true, productId: true } }, variant: { select: { skuCode: true } } },
+    include: {
+      group: { select: { isActive: true, productId: true } },
+      variant: { select: { skuCode: true } },
+    },
   });
   if (member?.group.isActive) {
     const verb =
@@ -373,20 +587,48 @@ export async function listUnhealthyActiveSkuGroups() {
       members: {
         include: {
           variant: {
-            select: { id: true, isActive: true, skuCode: true, sphMin: true, sphMax: true, cylMin: true, cylMax: true, axis: true },
+            select: {
+              id: true,
+              isActive: true,
+              skuCode: true,
+              sphMin: true,
+              sphMax: true,
+              cylMin: true,
+              cylMax: true,
+              axis: true,
+              powerRangeId: true,
+              axisId: true,
+            },
           },
         },
       },
     },
   });
-  const out: Array<{ groupId: string; productId: string; name: string | null; messages: string[] }> = [];
+  const out: Array<{
+    groupId: string;
+    productId: string;
+    name: string | null;
+    messages: string[];
+  }> = [];
   for (const group of groups) {
     const active = group.members.filter((m) => m.variant.isActive);
     const messages: string[] = [];
-    if (active.length < 2) messages.push("Active group has fewer than 2 active member variants.");
-    if (active.length >= 2) {
+    const cards = new Set(
+      active.map((m) => rangeCardKey(m.variant.powerRangeId, m.variant.axisId))
+    );
+    if (cards.size < 2) {
+      messages.push("Active group has fewer than 2 range cards.");
+    }
+    if (cards.size >= 2) {
+      const seen = new Set<string>();
+      const collapsed = active.filter((m) => {
+        const key = rangeCardKey(m.variant.powerRangeId, m.variant.axisId);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
       const index = buildSkuGroupCellIndex(
-        active.map((m) => ({
+        collapsed.map((m) => ({
           variantId: m.variant.id,
           skuCode: m.variant.skuCode,
           sphMin: num(m.variant.sphMin),
@@ -397,11 +639,18 @@ export async function listUnhealthyActiveSkuGroups() {
         }))
       );
       if (index.collisions.length > 0) {
-        messages.push(`Active group has ${index.collisions.length} overlapping power cell(s).`);
+        messages.push(
+          `Active group has ${index.collisions.length} overlapping power cell(s).`
+        );
       }
     }
     if (messages.length > 0) {
-      out.push({ groupId: group.id, productId: group.productId, name: group.name, messages });
+      out.push({
+        groupId: group.id,
+        productId: group.productId,
+        name: group.name,
+        messages,
+      });
     }
   }
   return out;

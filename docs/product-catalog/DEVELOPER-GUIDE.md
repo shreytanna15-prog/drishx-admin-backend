@@ -28,18 +28,19 @@
 | Create parent + variants | `app/(admin)/inventory/products-catalog/new/page.tsx` |
 | Parent hub (tabs) | `app/(admin)/inventory/products-catalog/[id]/page.tsx` |
 | Parent edit (coating) | `app/(admin)/inventory/products-catalog/[id]/edit/page.tsx` |
-| Variant hub | `app/(admin)/inventory/products-catalog/variants/[id]/page.tsx` |
-| Variant edit (prices + active) | `app/(admin)/inventory/products-catalog/variants/[id]/edit/page.tsx` |
+| Range hub | `app/(admin)/inventory/products-catalog/variants/[id]/page.tsx` |
+| Range edit (prices + active, sibling write) | `app/(admin)/inventory/products-catalog/variants/[id]/edit/page.tsx` |
 | Reusable catalog UI | `components/catalog/` (`SkuChip`, `CatalogSelectField`, `PowerRangeMultiSelect`, `AxisMultiSelect`, `AdditionMultiSelect`, `VariantPreviewTable`, `CatalogMatrixPanel`) |
 | Family matrix composer | `app/lib/catalog/catalog-matrix.ts` (+ `catalog-matrix.test.ts`) |
 | Admin client wrappers | `app/lib/admin-lens-catalog.ts` |
 | SKU / name builders | `app/lib/catalog/lens-product-sku.ts` (+ tests) |
+| Range × axis collapse | `app/lib/catalog/catalog-range-card.ts` (+ tests) |
 | Product / attribute services | `app/lib/catalog/lens-product-service.ts`, `lens-attribute-service.ts`, `lens-power-range-service.ts` |
 | Attribute APIs | `app/api/admin/catalog/attributes/` |
 | Power-range APIs | `app/api/admin/catalog/power-ranges/` |
 | Product APIs | `app/api/admin/catalog/lens-products/` (+ `variants/[id]`) |
 | Seed | `prisma/seed-lens-catalog-attributes.ts` |
-| Migrations | `…_lens_product_catalog_attributes/`, `…_lens_power_ranges/`, `20261103160000_lens_product_parent_variants/`, `…_coating_identity/`, progressive / axis / eye migrations |
+| Migrations | `…_lens_product_catalog_attributes/`, `…_lens_power_ranges/`, `20261103160000_lens_product_parent_variants/`, `…_coating_identity/`, progressive / axis / eye migrations, `20261226120000_product_sku_group_multi/` |
 | Nav | `components/admin-sidebar.tsx` (Attributes + Products & catalog) |
 | Older leaf-generation stack (separate) | `CatalogProduct` / `CatalogRange`, `app/lib/admin-catalog.ts`, `/api/admin/catalog/products` |
 | Wholesale cards (separate) | `CatalogProductLine`, `catalog-product-lines.ts` |
@@ -186,7 +187,7 @@ Bounds edit rejected when range is used by any variant.
 | GET | `/api/admin/catalog/lens-products/:id` | Parent detail + variants |
 | POST | `/api/admin/catalog/lens-products` | Create parent (or reuse) + variants. Body `preview: true` → preview only (no separate `/preview` route) |
 | POST | `/api/admin/catalog/lens-products/:id` | Add more ranges / axes / ADDs (not PATCH) |
-| GET/PATCH | `/api/admin/catalog/lens-products/variants/:id` | Variant detail / update price·active |
+| GET/PATCH | `/api/admin/catalog/lens-products/variants/:id` | Range-card detail (includes `rangeCard`) / update price·active on every sibling of that range × axis |
 
 **Create body (shape):**
 
@@ -214,7 +215,9 @@ Validation: Family + Base required; other parent FKs optional but must be active
 
 ### 5.4 Client wrappers
 
-`app/lib/admin-lens-catalog.ts` — `fetchLensAttributes`, `fetchLensProducts`, `createLensProductRequest`, `previewLensProductRequest` (`preview: true`), `addLensProductVariantsRequest` (**POST** `:id`), variant PATCH, power-range helpers, etc.
+`app/lib/admin-lens-catalog.ts` — `fetchLensAttributes`, `fetchLensProducts`, `createLensProductRequest`, `previewLensProductRequest` (`preview: true`), `addLensProductVariantsRequest` (**POST** `:id`), variant PATCH, power-range helpers, multi-group wrappers (`fetchProductSkuGroups`, create/update/activate by `groupId`).
+
+Catalog list identity is query-time collapse in `app/lib/catalog/catalog-range-card.ts` (`powerRangeId` + `axisId`). Stored `skuCode` strings are unchanged.
 
 ---
 
@@ -223,12 +226,12 @@ Validation: Family + Base required; other parent FKs optional but must be active
 | Page | Route | Notes |
 |------|-------|--------|
 | Attributes | `/inventory/attributes` | Tabs for all masters + Power range |
-| Catalog | `/inventory/products-catalog` | **Flat** = SKU tree; **Grid** = parent browse cards → `[id]` |
+| Catalog | `/inventory/products-catalog` | **Flat** = parent → range × axis (opens the range hub). **Grid** = parent browse cards; range chips unique by range × axis. Counts use `rangeCount`, not SKU length. |
 | New | `/inventory/products-catalog/new` | Parent attrs (Family/Base required); multi ranges; live preview |
-| Parent hub | `/inventory/products-catalog/[id]` | Tabs: Overview, Ranges (default), Matrix, Add range, Grouping. `?tab=` in URL. Missing/invalid tab → Ranges. `?axis=` without tab opens Matrix. Matrix sheet title click sets `?tab=matrix&axis=`. Grouping save/activate/deactivate/delete refetches the parent |
+| Parent hub | `/inventory/products-catalog/[id]` | Tabs: Overview, Ranges (default), Matrix, Add range, Grouping. Ranges tab is one row per range × axis. Hub subtitle uses range count. `?tab=` in URL. Missing/invalid tab → Ranges. `?axis=` without tab opens Matrix. Matrix sheet title click sets `?tab=matrix&axis=`. Matrix still uses ADD/eye columns. Grouping save/activate/deactivate/delete refetches the parent |
 | Parent edit | `/inventory/products-catalog/[id]/edit` | Coating only. Family / base / index stay locked. Current coating stays in the list even if inactive |
-| Variant hub | `/inventory/products-catalog/variants/[id]` | This range only: identity, prices, status, Edit. No family matrix or siblings |
-| Variant edit | `/inventory/products-catalog/variants/[id]/edit` | Purchase price, selling price, active. PATCH existing variant route. Used ranges stay selectable on Add range so remaining axis/ADD/eye combos can be created |
+| Range hub | `/inventory/products-catalog/variants/[id]` | Collapsed range × axis identity, prices, status, child SKU count, Edit. ADD/eye stay on children, not on this header |
+| Range edit | `/inventory/products-catalog/variants/[id]/edit` | Purchase / selling / active written to every ADD/eye sibling of the range × axis. PATCH existing variant route. Active-group lock blocks sell-price change and deactivate |
 
 Reusable pieces: `SkuChip`, fields in `catalog-field.tsx`, `VariantPreviewTable`, `CatalogMatrixPanel`, hub tabs / overview / ranges table / add-range form, plus shared `AdminTable` / `AdminSelect` / `AdminPage`. Live stock stays on `/inventory/stock-matrix/[id]`.
 
@@ -251,7 +254,7 @@ Match current inventory catalog look — do not invent a new visual system.
 
 **Flat view:** expandable rows — top-level group (flat group name + power bounds) → axis subgroup → variant SKU rows. Fetches `view=flat`. Filters: search, family, base, material, coating, active.
 
-**Grid view:** **parent browse cards** — one card per `LensProduct`. Face: family/base title, attribute summary, attr chips, variant count, unique range labels, status. Entire card links to `/inventory/products-catalog/[id]`. Fetches `view=grouped` with server pagination. **Do not** nest Flat’s axis→SKU tree inside cards.
+**Grid view:** **parent browse cards** — one card per `LensProduct`. Face: family/base title, attribute summary, attr chips, `rangeCount` (range × axis), unique range × axis chips, status. Entire card links to `/inventory/products-catalog/[id]`. Fetches `view=grouped` with server pagination. **Do not** nest Flat’s axis tree inside cards.
 
 ### 6.2 Matrix
 
@@ -312,6 +315,8 @@ Match current inventory catalog look — do not invent a new visual system.
 - [x] Material / coating / index / color / diameter optional; omitted from SKU/name segments when absent  
 - [x] Progressive type optional (V2); in SKU not name  
 - [x] Flat list nested groups + filters (incl. coating)  
+- [x] Flat / Grid / hub Ranges collapse to range × axis; ADD/eye stay on child SKUs  
+- [x] Range edit writes purchase/sell/active to every ADD/eye sibling  
 - [x] Parent family matrix @ 0.25  
 - [x] Grid parent browse cards (not Flat tree in card chrome)  
 - [x] Coating visible on parent + variant detail attribute blocks  

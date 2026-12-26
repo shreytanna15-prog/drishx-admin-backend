@@ -8,8 +8,8 @@
 | `PRODUCT_SKU_GROUPING` | **ON (1)** | Grouping presentation is live (D2). The flag is an **emergency kill-switch only**; set `0` + restart to fall back to legacy power lists. Admin CRUD keeps working either way. |
 
 ## Setup checklist (admin)
-1. Inventory → product → SKU group section.
-2. Select members (all customer-facing variants of the product must be included; prices must be equal).
+1. Inventory → product → Grouping tab. A parent may have several named groups.
+2. Select range × axis cards (at least two). Checking a card attaches every live ADD/eye child. Leftover ranges stay ungrouped. Prices on selected cards must match the group sell price.
 3. Set the group selling price and (optionally) the primary member.
 4. Use the up/down arrows to set the member order (`sortOrder`).
 5. Save, preview (per-axis matrix), then Activate.
@@ -27,7 +27,7 @@
 - Fix by aligning the variant price with the group price (or deactivating and re-creating the group).
 
 ## API paths (as shipped)
-`/api/admin/catalog/lens-products/:id/sku-group` (+ `/activate`, `/deactivate`, `/preview`) and `/api/admin/catalog/sku-groups/health`. The plan's earlier path references are superseded (I-32).
+Admin group CRUD is by group id: `GET/POST /api/admin/catalog/lens-products/:id/sku-groups`, then `GET/PUT/DELETE /api/admin/catalog/sku-groups/:groupId` plus `/activate`, `/deactivate`, and `/preview`. Product-scoped `/sku-group` still works when the parent has 0 or 1 group; GET returns 409 `MULTIPLE_GROUPS` when more than one exists. Health remains `GET /api/admin/catalog/sku-groups/health`. The plan's earlier path references are superseded (I-32).
 
 ## Rollback
 Set `PRODUCT_SKU_GROUPING=0`, restart. Storefront shows legacy lists; group rows are untouched; deactivate/activate still works in admin. Revert to `1` when fixed.

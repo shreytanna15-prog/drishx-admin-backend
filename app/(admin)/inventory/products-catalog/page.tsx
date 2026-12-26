@@ -37,9 +37,10 @@ import {
 } from "@/app/lib/admin-lens-catalog";
 import { formatPowerRangeSpan } from "@/app/lib/catalog/catalog-power-select-options";
 import {
-  buildLensProductFlatGroupName,
-  buildLensProductFlatLeafName,
-} from "@/app/lib/catalog/lens-product-sku";
+  collapseVariantsToRangeCards,
+  serializedVariantToRangeInput,
+} from "@/app/lib/catalog/catalog-range-card";
+import { buildLensProductFlatGroupName } from "@/app/lib/catalog/lens-product-sku";
 import {
   Tooltip,
   TooltipContent,
@@ -78,40 +79,40 @@ type AxisSubgroup = {
   key: string;
   axis: number | null;
   label: string;
-  variants: LensProductVariant[];
+  representativeId: string;
+  displaySku: string;
+  childCount: number;
+  purchasePrice: number;
+  sellingPrice: number;
+  isActive: boolean;
+  priceMismatch: boolean;
 };
 
-/** Flat: within a name group, nest variants by axis (largest first; none last). */
+/** Flat: within a name group, one row per axis (range × axis). */
 function axisSubgroupsFromVariants(
   variants: LensProductVariant[]
 ): AxisSubgroup[] {
-  const map = new Map<string, LensProductVariant[]>();
-  for (const v of variants) {
-    const key = v.axis == null ? "none" : String(v.axis);
-    const list = map.get(key);
-    if (list) list.push(v);
-    else map.set(key, [v]);
-  }
-  return Array.from(map.entries())
-    .map(([key, vs]) => {
-      const axis = key === "none" ? null : Number(key);
-      return {
-        key,
-        axis,
-        label: axis == null ? "No axis" : `Axis ${axis}°`,
-        variants: vs.toSorted((a, b) => a.skuCode.localeCompare(b.skuCode)),
-      };
-    })
+  return collapseVariantsToRangeCards(
+    variants.map(serializedVariantToRangeInput)
+  )
+    .map((card) => ({
+      key: card.key,
+      axis: card.axis,
+      label: card.axis == null ? "No axis" : `Axis ${card.axis}°`,
+      representativeId: card.representative.id,
+      displaySku: card.displaySku,
+      childCount: card.childVariantIds.length,
+      purchasePrice: card.purchasePrice,
+      sellingPrice: card.sellingPrice,
+      isActive: card.isActive,
+      priceMismatch: card.priceMismatch,
+    }))
     .toSorted((a, b) => {
       if (a.axis == null && b.axis == null) return 0;
       if (a.axis == null) return 1;
       if (b.axis == null) return -1;
       return b.axis - a.axis;
     });
-}
-
-function axisExpandKey(groupKey: string, axisKey: string) {
-  return `${groupKey}::${axisKey}`;
 }
 
 function flatNameParts(v: LensProductVariant) {
@@ -133,14 +134,6 @@ function flatNameParts(v: LensProductVariant) {
 /** Parent: attrs + compact power (material/coating/color when set). No axis, no span. */
 function flatParentLabel(v: LensProductVariant): string {
   return buildLensProductFlatGroupName(flatNameParts(v));
-}
-
-/** Leaf: attrs + compact power + axis. No span. Stored variant.name is unchanged. */
-function flatLeafLabel(v: LensProductVariant): string {
-  return buildLensProductFlatLeafName({
-    ...flatNameParts(v),
-    axisValue: v.axis,
-  });
 }
 
 /** Catalog list only: SPH/CYL min–max span under compact name (+ tooltip). */
@@ -168,24 +161,26 @@ function attrChipsFromProduct(p: LensProduct): string[] {
   ].flatMap((x) => (x ? [x] : []));
 }
 
-/** Unique power ranges on a parent — compact label + Flat-style span subtitle. */
+/** Unique range × axis cards on a parent. */
 function uniqueRangesFromParent(p: LensProduct): Array<{
   key: string;
   label: string;
   boundsLabel: string;
 }> {
-  const seen = new Set<string>();
-  const out: Array<{ key: string; label: string; boundsLabel: string }> = [];
-  for (const v of p.variants) {
-    if (seen.has(v.powerRangeId)) continue;
-    seen.add(v.powerRangeId);
-    out.push({
-      key: v.powerRangeId,
-      label: v.rangeLabel || v.powerRange?.label || "—",
-      boundsLabel: flatPowerBoundsLabel(v),
-    });
-  }
-  return out;
+  return collapseVariantsToRangeCards(
+    p.variants.map(serializedVariantToRangeInput)
+  ).map((card) => {
+    const sample = p.variants.find((v) => v.id === card.representative.id)!;
+    const axisLabel =
+      card.axis == null ? null : `${card.axis}°`;
+    return {
+      key: card.key,
+      label: axisLabel
+        ? `${card.rangeLabel} · ${axisLabel}`
+        : card.rangeLabel,
+      boundsLabel: flatPowerBoundsLabel(sample),
+    };
+  });
 }
 
 export default function ProductsCatalogPage() {
@@ -207,9 +202,6 @@ export default function ProductsCatalogPage() {
   const [coatings, setCoatings] = useState<LensAttribute[]>([]);
   /** Flat only: name groups → axis → SKUs */
   const [expandedNameGroups, setExpandedNameGroups] = useState<Set<string>>(
-    () => new Set()
-  );
-  const [expandedAxisGroups, setExpandedAxisGroups] = useState<Set<string>>(
     () => new Set()
   );
   const [page, setPage] = useState(1);
@@ -288,7 +280,6 @@ export default function ProductsCatalogPage() {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reset expand on filter change
     setExpandedNameGroups(new Set());
-    setExpandedAxisGroups(new Set());
   }, [listView, q, familyId, baseId, materialId, coatingId, activeFilter]);
 
   function applySearch() {
@@ -337,7 +328,7 @@ export default function ProductsCatalogPage() {
         groupKey: string;
         label: string;
         boundsLabel: string;
-        variantCount: number;
+        rangeCount: number;
         axisCount: number;
         allActive: boolean;
         anyActive: boolean;
@@ -349,12 +340,15 @@ export default function ProductsCatalogPage() {
         groupKey: string;
         axisKey: string;
         label: string;
-        variantCount: number;
+        representativeId: string;
+        displaySku: string;
+        childCount: number;
+        purchasePrice: number;
+        sellingPrice: number;
         rangeSummary: string;
-        allActive: boolean;
-        anyActive: boolean;
-      }
-    | { kind: "variant"; variant: LensProductVariant };
+        isActive: boolean;
+        priceMismatch: boolean;
+      };
 
   const flatRows: FlatRow[] = [];
   for (const g of pageGroups) {
@@ -365,7 +359,7 @@ export default function ProductsCatalogPage() {
       groupKey: g.groupKey,
       label: g.label,
       boundsLabel: g.boundsLabel,
-      variantCount: g.variants.length,
+      rangeCount: g.axes.length,
       axisCount: g.axes.length,
       allActive,
       anyActive,
@@ -374,25 +368,20 @@ export default function ProductsCatalogPage() {
     });
     if (!expandedNameGroups.has(g.groupKey)) continue;
     for (const ax of g.axes) {
-      const axAll = ax.variants.every((v) => v.isActive);
-      const axAny = ax.variants.some((v) => v.isActive);
       flatRows.push({
         kind: "axis",
         groupKey: g.groupKey,
         axisKey: ax.key,
         label: ax.label,
-        variantCount: ax.variants.length,
+        representativeId: ax.representativeId,
+        displaySku: ax.displaySku,
+        childCount: ax.childCount,
+        purchasePrice: ax.purchasePrice,
+        sellingPrice: ax.sellingPrice,
         rangeSummary: g.rangeLabel || "—",
-        allActive: axAll,
-        anyActive: axAny,
+        isActive: ax.isActive,
+        priceMismatch: ax.priceMismatch,
       });
-      const axOpen = expandedAxisGroups.has(
-        axisExpandKey(g.groupKey, ax.key)
-      );
-      if (!axOpen) continue;
-      for (const v of ax.variants) {
-        flatRows.push({ kind: "variant", variant: v });
-      }
     }
   }
 
@@ -623,15 +612,6 @@ export default function ProductsCatalogPage() {
                                 const next = new Set(prev);
                                 if (next.has(row.groupKey)) {
                                   next.delete(row.groupKey);
-                                  setExpandedAxisGroups((axes) => {
-                                    const pruned = new Set(axes);
-                                    for (const k of axes) {
-                                      if (k.startsWith(`${row.groupKey}::`)) {
-                                        pruned.delete(k);
-                                      }
-                                    }
-                                    return pruned;
-                                  });
                                 } else {
                                   next.add(row.groupKey);
                                 }
@@ -663,10 +643,8 @@ export default function ProductsCatalogPage() {
                             </TooltipContent>
                           </Tooltip>
                           <div className="mt-1 text-[11px] text-(--brand-text-muted)">
-                            {row.axisCount}{" "}
-                            {row.axisCount === 1 ? "axis" : "axes"} ·{" "}
-                            {row.variantCount} SKU
-                            {row.variantCount === 1 ? "" : "s"}
+                            {row.rangeCount} range
+                            {row.rangeCount === 1 ? "" : "s"}
                           </div>
                         </TableCell>
                         <TableCell className="text-(--brand-text-muted)">
@@ -697,107 +675,43 @@ export default function ProductsCatalogPage() {
                       </TableRow>
                     );
                   }
-                  if (row.kind === "axis") {
-                    const axKey = axisExpandKey(row.groupKey, row.axisKey);
-                    const open = expandedAxisGroups.has(axKey);
-                    return (
-                      <TableRow
-                        key={`axis-${axKey}`}
-                        className="bg-(--brand-input-bg)/20"
-                      >
-                        <TableCell className="w-10 pr-0 pl-6">
-                          <button
-                            type="button"
-                            className="inline-flex size-8 items-center justify-center rounded-lg text-(--brand-text-muted) hover:bg-(--brand-input-bg) hover:text-(--brand-text)"
-                            aria-expanded={open}
-                            aria-label={
-                              open ? "Collapse SKUs" : "Expand SKUs"
-                            }
-                            onClick={() => {
-                              setExpandedAxisGroups((prev) => {
-                                const next = new Set(prev);
-                                if (next.has(axKey)) next.delete(axKey);
-                                else next.add(axKey);
-                                return next;
-                              });
-                            }}
-                          >
-                            {open ? (
-                              <ChevronDown className="size-4" />
-                            ) : (
-                              <ChevronRight className="size-4" />
-                            )}
-                          </button>
-                        </TableCell>
-                        <TableCell>
-                          <span className="pl-2 font-medium text-(--brand-text)">
-                            {row.label}
-                          </span>
-                          <span className="ml-2 text-[11px] text-(--brand-text-muted)">
-                            {row.variantCount} SKU
-                            {row.variantCount === 1 ? "" : "s"}
-                          </span>
-                        </TableCell>
-                        <TableCell className="text-(--brand-text-muted)">
-                          —
-                        </TableCell>
-                        <TableCell className="text-(--brand-text-muted)">
-                          —
-                        </TableCell>
-                        <TableCell>{row.rangeSummary}</TableCell>
-                        <TableCell>
-                          <Badge
-                            variant="outline"
-                            className={
-                              row.allActive
-                                ? "border-emerald-500/40 text-emerald-700"
-                                : row.anyActive
-                                  ? "border-amber-500/40 text-amber-700"
-                                  : "border-zinc-400/40 text-zinc-500"
-                            }
-                          >
-                            {row.allActive
-                              ? "Active"
-                              : row.anyActive
-                                ? "Mixed"
-                                : "Inactive"}
-                          </Badge>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  }
-                  const v = row.variant;
                   return (
-                    <TableRow key={v.id}>
+                    <TableRow
+                      key={`axis-${row.groupKey}::${row.axisKey}`}
+                      className="bg-(--brand-input-bg)/20"
+                    >
                       <TableCell className="w-10" />
-                      <TableCell className="pl-12">
+                      <TableCell className="pl-6">
                         <Link
-                          href={`/inventory/products-catalog/variants/${v.id}`}
+                          href={`/inventory/products-catalog/variants/${row.representativeId}`}
                           className="font-semibold text-(--brand-text) hover:underline"
                         >
-                          {flatLeafLabel(v)}
+                          {row.label}
                         </Link>
                         <div className="text-[11px] text-(--brand-text-muted)">
-                          {flatPowerBoundsLabel(v)}
+                          {row.childCount} child SKU
+                          {row.childCount === 1 ? "" : "s"}
+                          {row.priceMismatch ? " · price mismatch" : ""}
                         </div>
                       </TableCell>
                       <TableCell>
-                        <SkuChip sku={v.skuCode} />
+                        <SkuChip sku={row.displaySku} />
                       </TableCell>
-                      <TableCell className="max-w-55 truncate text-sm text-(--brand-text-muted)">
-                        {v.product.attributeSummary || "—"}
+                      <TableCell className="tabular-nums text-sm text-(--brand-text-muted)">
+                        ₹{row.purchasePrice.toFixed(2)} / ₹
+                        {row.sellingPrice.toFixed(2)}
                       </TableCell>
-                      <TableCell>{v.rangeLabel}</TableCell>
+                      <TableCell>{row.rangeSummary}</TableCell>
                       <TableCell>
                         <Badge
                           variant="outline"
                           className={
-                            v.isActive
+                            row.isActive
                               ? "border-emerald-500/40 text-emerald-700"
                               : "border-zinc-400/40 text-zinc-500"
                           }
                         >
-                          {v.isActive ? "Active" : "Inactive"}
+                          {row.isActive ? "Active" : "Inactive"}
                         </Badge>
                       </TableCell>
                     </TableRow>
@@ -838,11 +752,8 @@ export default function ProductsCatalogPage() {
                           {p.isActive ? "Active" : "Inactive"}
                         </Badge>
                         <span className="text-sm font-bold text-(--brand-text-muted)">
-                          {p.variantCount} variant
-                          {p.variantCount === 1 ? "" : "s"}
-                          {ranges.length > 0
-                            ? ` · ${ranges.length} range${ranges.length === 1 ? "" : "s"}`
-                            : ""}
+                          {p.rangeCount ?? ranges.length} range
+                          {(p.rangeCount ?? ranges.length) === 1 ? "" : "s"}
                         </span>
                       </div>
                       <p className="mt-0.5 text-sm text-(--brand-text-muted)">

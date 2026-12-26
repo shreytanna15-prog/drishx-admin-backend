@@ -28,7 +28,7 @@ export default function LensProductVariantDetailPage() {
 
   if (loading) {
     return (
-      <AdminPage title="Variant" subtitle="Loading catalog">
+      <AdminPage title="Range" subtitle="Loading catalog">
         <DetailSkeleton />
       </AdminPage>
     );
@@ -36,9 +36,9 @@ export default function LensProductVariantDetailPage() {
 
   if (!variant) {
     return (
-      <AdminPage title="Variant" subtitle="Not found">
+      <AdminPage title="Range" subtitle="Not found">
         <div className={errorBannerClass}>
-          {error?.message || "Failed to load variant."}
+          {error?.message || "Failed to load range."}
         </div>
         <Button asChild variant="outline" className="mt-4 h-9 rounded-xl">
           <Link href={CATALOG_HREF}>
@@ -52,9 +52,16 @@ export default function LensProductVariantDetailPage() {
 
   const parentHref = catalogHubHref(variant.productId, "ranges");
   const attributes = variant.product;
+  const card = variant.rangeCard;
+  const displaySku = card?.displaySku ?? variant.skuCode;
+  const displayName = card?.displayName ?? variant.name;
+  const purchasePrice = card?.purchasePrice ?? variant.purchasePrice;
+  const sellingPrice = card?.sellingPrice ?? variant.sellingPrice;
+  const isActive = card?.isActive ?? variant.isActive;
+  const childCount = card?.childCount ?? 1;
 
   return (
-    <AdminPage title={variant.name} subtitle={variant.rangeSummary}>
+    <AdminPage title={displayName} subtitle={variant.rangeLabel}>
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Button asChild variant="ghost" className="h-9 gap-1.5 px-2">
           <Link href={parentHref}>
@@ -62,16 +69,16 @@ export default function LensProductVariantDetailPage() {
             Ranges
           </Link>
         </Button>
-        <SkuChip sku={variant.skuCode} />
+        <SkuChip sku={displaySku} />
         <Badge
           variant="outline"
           className={
-            variant.isActive
+            isActive
               ? "border-emerald-500/40 text-emerald-300"
               : "border-(--brand-card-border) text-(--brand-text-muted)"
           }
         >
-          {variant.isActive ? "Active" : "Inactive"}
+          {isActive ? "Active" : "Inactive"}
         </Badge>
         <Button asChild variant="outline" size="sm" className="h-8 rounded-lg">
           <Link href={`${CATALOG_HREF}/variants/${variant.id}/edit`}>
@@ -85,30 +92,41 @@ export default function LensProductVariantDetailPage() {
         <div className={`${errorBannerClass} mb-4`}>{error.message}</div>
       ) : null}
 
+      {card?.priceMismatch || card?.statusMixed ? (
+        <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+          {card.priceMismatch
+            ? "Child SKUs have different prices. Edit this range to write one price to every sibling. "
+            : null}
+          {card.statusMixed
+            ? "Child SKUs have mixed status. Edit this range to write one status to every sibling."
+            : null}
+        </div>
+      ) : null}
+
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-5">
           <h2 className="mb-3 text-sm font-extrabold uppercase tracking-[0.14em] text-(--brand-primary)">
-            Variant
+            Range
           </h2>
           <dl className="grid gap-2 text-sm sm:grid-cols-2">
             <div>
               <dt className="text-(--brand-label)">SKU</dt>
-              <dd className="font-semibold">{variant.skuCode}</dd>
+              <dd className="font-semibold">{displaySku}</dd>
             </div>
             <div>
               <dt className="text-(--brand-label)">Name</dt>
-              <dd className="font-semibold">{variant.name}</dd>
+              <dd className="font-semibold">{displayName}</dd>
             </div>
             <div>
               <dt className="text-(--brand-label)">Purchase price (₹)</dt>
               <dd className="font-semibold tabular-nums">
-                {formatMoney(variant.purchasePrice)}
+                {formatMoney(purchasePrice)}
               </dd>
             </div>
             <div>
               <dt className="text-(--brand-label)">Selling price (₹)</dt>
               <dd className="font-semibold tabular-nums">
-                {formatMoney(variant.sellingPrice)}
+                {formatMoney(sellingPrice)}
               </dd>
             </div>
             <div>
@@ -123,12 +141,8 @@ export default function LensProductVariantDetailPage() {
               </dd>
             </div>
             <div>
-              <dt className="text-(--brand-label)">ADD</dt>
-              <dd className="font-semibold">{variant.addition?.name ?? "—"}</dd>
-            </div>
-            <div>
-              <dt className="text-(--brand-label)">Eye</dt>
-              <dd className="font-semibold">{variant.eye ?? "—"}</dd>
+              <dt className="text-(--brand-label)">Child SKUs</dt>
+              <dd className="font-semibold tabular-nums">{childCount}</dd>
             </div>
           </dl>
         </section>

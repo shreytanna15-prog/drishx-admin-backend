@@ -25,17 +25,16 @@ const errorBannerClass =
 const inputClass =
   "h-10 rounded-xl border-(--brand-input-border) bg-(--brand-input-bg)";
 
-function lockErrorMessage(
-  err: Error,
-  skuCode: string,
-  attemptedDeactivate: boolean
-) {
+function lockErrorMessage(err: Error, attemptedDeactivate: boolean) {
   if (
     attemptedDeactivate &&
     err instanceof AdminApiError &&
     err.code === "ACTIVE_GROUP_LOCK"
   ) {
-    return `Cannot deactivate SKU ${skuCode} while it is in an active group. Deactivate the group first.`;
+    return "Cannot deactivate this range while it is in an active group. Deactivate the group or remove this range first.";
+  }
+  if (err instanceof AdminApiError && err.code === "ACTIVE_GROUP_LOCK") {
+    return "Cannot change selling price while this range is in an active group. Deactivate the group or remove this range first.";
   }
   return err.message;
 }
@@ -52,21 +51,26 @@ function VariantEditForm({
   onSaved: () => Promise<void>;
 }) {
   const router = useRouter();
-  const [purchasePrice, setPurchasePrice] = useState(
-    String(variant.purchasePrice)
-  );
-  const [sellingPrice, setSellingPrice] = useState(String(variant.sellingPrice));
-  const [isActive, setIsActive] = useState(variant.isActive);
+  const card = variant.rangeCard;
+  const cardPurchase = card?.purchasePrice ?? variant.purchasePrice;
+  const cardSelling = card?.sellingPrice ?? variant.sellingPrice;
+  const cardActive = card?.isActive ?? variant.isActive;
+  const childCount = card?.childCount ?? 1;
+  const displaySku = card?.displaySku ?? variant.skuCode;
+  const displayName = card?.displayName ?? variant.name;
+
+  const [purchasePrice, setPurchasePrice] = useState(String(cardPurchase));
+  const [sellingPrice, setSellingPrice] = useState(String(cardSelling));
+  const [isActive, setIsActive] = useState(cardActive);
 
   const viewHref = `${CATALOG_HREF}/variants/${variant.id}`;
-  const statusUnsaved = isActive !== variant.isActive;
+  const statusUnsaved = isActive !== cardActive;
 
   const { mutate, pending } = useUpdateLensProductVariant({
     onError: (err, variables) => {
       onSaveError(
         lockErrorMessage(
           err,
-          variant.skuCode,
           variables.payload.isActive === false &&
             variables.payload.sellingPrice === undefined
         )
@@ -93,9 +97,12 @@ function VariantEditForm({
     }
     onSaveError("");
 
-    const purchaseChanged = purchase.value !== variant.purchasePrice;
-    const sellingChanged = selling.value !== variant.sellingPrice;
-    const activeChanged = isActive !== variant.isActive;
+    const purchaseChanged =
+      purchase.value !== cardPurchase || Boolean(card?.priceMismatch);
+    const sellingChanged =
+      selling.value !== cardSelling || Boolean(card?.priceMismatch);
+    const activeChanged =
+      isActive !== cardActive || Boolean(card?.statusMixed);
     const lockSensitive = sellingChanged || activeChanged;
 
     if (purchaseChanged && lockSensitive) {
@@ -132,24 +139,24 @@ function VariantEditForm({
   }
 
   return (
-    <AdminPage title="Edit variant" subtitle={variant.rangeSummary}>
+    <AdminPage title="Edit range" subtitle={displayName}>
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Button asChild variant="ghost" className="h-9 gap-1.5 px-2">
           <Link href={viewHref}>
             <ArrowLeft className="size-4" />
-            Variant
+            Range
           </Link>
         </Button>
-        <SkuChip sku={variant.skuCode} />
+        <SkuChip sku={displaySku} />
         <Badge
           variant="outline"
           className={
-            variant.isActive
+            cardActive
               ? "border-emerald-500/40 text-emerald-300"
               : "border-(--brand-card-border) text-(--brand-text-muted)"
           }
         >
-          {variant.isActive ? "Active" : "Inactive"}
+          {cardActive ? "Active" : "Inactive"}
         </Badge>
       </div>
 
@@ -160,7 +167,11 @@ function VariantEditForm({
         <dl className="mb-6 grid gap-2 text-sm sm:grid-cols-2">
           <div>
             <dt className="text-(--brand-label)">SKU</dt>
-            <dd className="font-semibold">{variant.skuCode}</dd>
+            <dd className="font-semibold">{displaySku}</dd>
+          </div>
+          <div>
+            <dt className="text-(--brand-label)">Name</dt>
+            <dd className="font-semibold">{displayName}</dd>
           </div>
           <div>
             <dt className="text-(--brand-label)">Range</dt>
@@ -174,14 +185,22 @@ function VariantEditForm({
             </dd>
           </div>
           <div>
-            <dt className="text-(--brand-label)">ADD</dt>
-            <dd className="font-semibold">{variant.addition?.name ?? "—"}</dd>
-          </div>
-          <div>
-            <dt className="text-(--brand-label)">Eye</dt>
-            <dd className="font-semibold">{variant.eye ?? "—"}</dd>
+            <dt className="text-(--brand-label)">Child SKUs</dt>
+            <dd className="font-semibold tabular-nums">{childCount}</dd>
           </div>
         </dl>
+        {card?.priceMismatch ? (
+          <p className="mb-3 text-sm text-amber-600">
+            Child SKUs currently have different prices. Saving writes one
+            purchase and selling price to every sibling.
+          </p>
+        ) : null}
+        {card?.statusMixed ? (
+          <p className="mb-3 text-sm text-amber-600">
+            Child SKUs currently have mixed status. Saving writes one status to
+            every sibling.
+          </p>
+        ) : null}
 
         {saveError ? (
           <div className={`${errorBannerClass} mb-3`}>{saveError}</div>
@@ -266,7 +285,7 @@ export default function LensProductVariantEditPage() {
 
   if (loading) {
     return (
-      <AdminPage title="Edit variant" subtitle="Loading catalog">
+      <AdminPage title="Edit range" subtitle="Loading catalog">
         <DetailSkeleton />
       </AdminPage>
     );
@@ -274,7 +293,7 @@ export default function LensProductVariantEditPage() {
 
   if (!variant) {
     return (
-      <AdminPage title="Edit variant" subtitle="Not found">
+      <AdminPage title="Edit range" subtitle="Not found">
         <div className={errorBannerClass}>
           {error?.message || "Failed to load variant."}
         </div>
@@ -290,7 +309,7 @@ export default function LensProductVariantEditPage() {
 
   return (
     <VariantEditForm
-      key={`${variant.id}:${variant.updatedAt}`}
+      key={`${variant.id}:${variant.updatedAt}:${variant.rangeCard?.childCount ?? 1}`}
       variant={variant}
       saveError={saveError}
       onSaveError={setSaveError}

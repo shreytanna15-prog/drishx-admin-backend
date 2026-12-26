@@ -3,6 +3,7 @@
  */
 
 import { prisma } from "../prisma";
+import { rangeCardKey } from "./catalog-range-card";
 import { getCatalogReservedForPowers } from "./catalog-stock-position";
 import {
   axisKeyFor,
@@ -23,6 +24,9 @@ export type ResolveSelectionInput = {
   sph: number;
   cyl: number;
   axis?: number | null;
+  groupId?: string | null;
+  addition?: number | null;
+  eye?: string | null;
 };
 
 export type ResolveSelectionResult = {
@@ -39,6 +43,53 @@ export type ResolveSelectionResult = {
   eye: string | null;
   name: string;
 };
+
+const resolveInclude = {
+  members: {
+    orderBy: { sortOrder: "asc" as const },
+    include: {
+      variant: {
+        select: {
+          id: true,
+          skuCode: true,
+          name: true,
+          isActive: true,
+          sphMin: true,
+          sphMax: true,
+          cylMin: true,
+          cylMax: true,
+          axis: true,
+          eye: true,
+          powerRangeId: true,
+          axisId: true,
+          addition: { select: { value: true } },
+        },
+      },
+    },
+  },
+};
+
+function collapseMembersToRangeGrain<
+  T extends { variant: { powerRangeId: string; axisId: string | null } },
+>(members: T[]): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const member of members) {
+    const key = rangeCardKey(member.variant.powerRangeId, member.variant.axisId);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(member);
+  }
+  return out;
+}
+
+function additionOf(member: {
+  variant: { addition: { value: unknown } | null };
+}): number | null {
+  return member.variant.addition?.value != null
+    ? Number(member.variant.addition.value)
+    : null;
+}
 
 export async function resolveGroupedPowerSelection(
   input: ResolveSelectionInput
@@ -57,42 +108,46 @@ export async function resolveGroupedPowerSelection(
     throw new ProductSkuGroupError("Invalid SPH/CYL.", 400, "VALIDATION");
   }
 
-  const group = await prisma.productSkuGroup.findUnique({
-    where: { productId: input.productId },
-    include: {
-      members: {
-        orderBy: { sortOrder: "asc" },
-        include: {
-          variant: {
-            select: {
-              id: true,
-              skuCode: true,
-              name: true,
-              isActive: true,
-              sphMin: true,
-              sphMax: true,
-              cylMin: true,
-              cylMax: true,
-              axis: true,
-              eye: true,
-              addition: { select: { value: true } },
-            },
-          },
-        },
-      },
-    },
+  const requestedGroupId = input.groupId?.trim() || null;
+  const activeGroups = await prisma.productSkuGroup.findMany({
+    where: { productId: input.productId, isActive: true },
+    include: resolveInclude,
+    orderBy: { createdAt: "asc" },
   });
 
-  if (!group || !group.isActive) {
+  let group = requestedGroupId
+    ? activeGroups.find((g) => g.id === requestedGroupId) ?? null
+    : null;
+
+  if (requestedGroupId && !group) {
     throw new ProductSkuGroupError(
-      "No active SKU group for this product.",
+      "No active SKU group matches that groupId.",
       409,
       "NO_ACTIVE_GROUP"
     );
   }
 
+  if (!group) {
+    if (activeGroups.length === 0) {
+      throw new ProductSkuGroupError(
+        "No active SKU group for this product.",
+        409,
+        "NO_ACTIVE_GROUP"
+      );
+    }
+    if (activeGroups.length > 1) {
+      throw new ProductSkuGroupError(
+        "This product has more than one active SKU group. Pass groupId.",
+        409,
+        "GROUP_REQUIRED"
+      );
+    }
+    group = activeGroups[0]!;
+  }
+
   const activeMembers = group.members.filter((m) => m.variant.isActive);
-  const bounds: SkuGroupMemberBounds[] = activeMembers.map((m) => ({
+  const rangeMembers = collapseMembersToRangeGrain(activeMembers);
+  const bounds: SkuGroupMemberBounds[] = rangeMembers.map((m) => ({
     variantId: m.variant.id,
     skuCode: m.variant.skuCode,
     sphMin: num(m.variant.sphMin),
@@ -119,7 +174,6 @@ export async function resolveGroupedPowerSelection(
   const key = cellKey(ak, sph, cyl);
   let variantId = index.map.get(key);
 
-  // If client omitted axis but group has a single axis, try that
   if (!variantId && axis == null) {
     const axes = [
       ...new Set(
@@ -130,8 +184,6 @@ export async function resolveGroupedPowerSelection(
     ];
     if (axes.length === 1) {
       variantId = index.map.get(cellKey(axisKeyFor(axes[0]), sph, cyl));
-    } else if (axes.length === 0) {
-      // already tried NA
     }
   }
 
@@ -143,8 +195,8 @@ export async function resolveGroupedPowerSelection(
     );
   }
 
-  const member = activeMembers.find((m) => m.variantId === variantId);
-  if (!member) {
+  const representative = activeMembers.find((m) => m.variantId === variantId);
+  if (!representative) {
     throw new ProductSkuGroupError(
       "Resolved variant is not an active group member.",
       409,
@@ -152,11 +204,56 @@ export async function resolveGroupedPowerSelection(
     );
   }
 
-  // Read-only resolve (I-28): never create a catalog leaf during customer browse.
-  // The leaf is created at add-to-cart / place where the quantity is real and auth exists.
+  const cardKey = rangeCardKey(
+    representative.variant.powerRangeId,
+    representative.variant.axisId
+  );
+  let siblings = activeMembers.filter(
+    (m) =>
+      rangeCardKey(m.variant.powerRangeId, m.variant.axisId) === cardKey
+  );
+
+  const wantedAddition =
+    input.addition != null && Number.isFinite(Number(input.addition))
+      ? Number(input.addition)
+      : null;
+  const wantedEye = input.eye?.trim() ? input.eye.trim().toUpperCase() : null;
+
+  if (wantedAddition != null) {
+    siblings = siblings.filter((m) => {
+      const add = additionOf(m);
+      return add != null && Math.abs(add - wantedAddition) < 0.001;
+    });
+  }
+  if (wantedEye) {
+    siblings = siblings.filter(
+      (m) => (m.variant.eye ?? "").toUpperCase() === wantedEye
+    );
+  }
+
+  if (siblings.length === 0) {
+    throw new ProductSkuGroupError(
+      "No matching ADD/eye child SKU for this range.",
+      409,
+      "ILLEGAL_SELECTION"
+    );
+  }
+
+  if (siblings.length > 1 && wantedAddition == null && !wantedEye) {
+    const representativeStill = siblings.find(
+      (m) => m.variantId === representative.variantId
+    );
+    siblings = [representativeStill ?? siblings[0]!];
+  } else if (siblings.length > 1) {
+    siblings = [siblings[0]!];
+  }
+
+  const member = siblings[0]!;
+  const leafVariantId = member.variantId;
+
   const leaf = await prisma.lensProductPower.findFirst({
     where: {
-      lensProductVariantId: variantId,
+      lensProductVariantId: leafVariantId,
       sph: { equals: sph },
       cyl: { equals: cyl },
     },
@@ -171,17 +268,14 @@ export async function resolveGroupedPowerSelection(
 
   return {
     lensProductPowerId: leaf?.id ?? null,
-    variantId,
+    variantId: leafVariantId,
     groupId: group.id,
     sellingPrice: num(group.sellingPrice),
     available,
     sph,
     cyl,
     axis: member.variant.axis,
-    addition:
-      member.variant.addition?.value != null
-        ? Number(member.variant.addition.value)
-        : null,
+    addition: additionOf(member),
     eye: member.variant.eye,
     name: member.variant.name,
   };

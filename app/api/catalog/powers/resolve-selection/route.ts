@@ -17,9 +17,27 @@ export async function POST(req: NextRequest) {
     const cyl = Number(body?.cyl);
     const axis =
       body?.axis == null || body.axis === "" ? null : Number(body.axis);
+    const addition =
+      body?.addition == null || body.addition === ""
+        ? null
+        : Number(body.addition);
+    const eye =
+      body?.eye == null || String(body.eye).trim() === ""
+        ? null
+        : String(body.eye).trim();
+    const groupId =
+      body?.groupId == null || String(body.groupId).trim() === ""
+        ? null
+        : String(body.groupId).trim();
     if (!Number.isFinite(sph) || !Number.isFinite(cyl) || (axis !== null && !Number.isFinite(axis))) {
       return NextResponse.json(
         { error: "sph, cyl (and axis when provided) must be finite numbers.", code: "VALIDATION" },
+        { status: 400 }
+      );
+    }
+    if (addition !== null && !Number.isFinite(addition)) {
+      return NextResponse.json(
+        { error: "addition must be a finite number.", code: "VALIDATION" },
         { status: 400 }
       );
     }
@@ -28,6 +46,9 @@ export async function POST(req: NextRequest) {
       sph,
       cyl,
       axis,
+      groupId,
+      addition,
+      eye,
     });
     return NextResponse.json(result);
   } catch (error) {
