@@ -341,9 +341,10 @@ export async function deleteProductSkuGroup(productId: string) {
   return { ok: true as const };
 }
 
-/** Guard: variant is member of an active group. */export async function assertVariantNotLockedByActiveGroup(
+/** Guard: variant is member of an active group. */
+export async function assertVariantNotLockedByActiveGroup(
   variantId: string,
-  action: "price" | "delete"
+  action: "price" | "delete" | "deactivate"
 ): Promise<void> {
   const member = await prisma.productSkuGroupMember.findUnique({
     where: { variantId },
@@ -353,7 +354,9 @@ export async function deleteProductSkuGroup(productId: string) {
     const verb =
       action === "price"
         ? "change selling price"
-        : "delete this variant";
+        : action === "deactivate"
+          ? "deactivate this variant"
+          : "delete this variant";
     throw new ProductSkuGroupError(
       `Cannot ${verb} while SKU ${member.variant.skuCode} is in an active group. Deactivate the group first.`,
       409,

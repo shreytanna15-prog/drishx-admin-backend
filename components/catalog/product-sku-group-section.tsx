@@ -46,12 +46,14 @@ type Props = {
   productId: string;
   productName: string;
   variants: LensProductVariant[];
+  onChanged?: () => void | Promise<void>;
 };
 
 export function ProductSkuGroupSection({
   productId,
   productName,
   variants,
+  onChanged,
 }: Props) {
   const [group, setGroup] = useState<ProductSkuGroup | null>(null);
   const [loading, setLoading] = useState(true);
@@ -139,6 +141,7 @@ export function ProductSkuGroupSection({
       setSellingPrice(String(res.group.sellingPrice));
       setMemberIds(res.group.members.map((m) => m.variantId));
       setPrimaryId(res.group.primaryVariantId);
+      await onChanged?.();
     } catch (err) {
       const lines = apiMessages(err);
       setError(lines[0] ?? "Save failed.");
@@ -155,6 +158,7 @@ export function ProductSkuGroupSection({
     try {
       const res = await activateProductSkuGroupRequest(productId);
       setGroup(res.group);
+      await onChanged?.();
     } catch (err) {
       const lines = apiMessages(err);
       setError("Cannot activate");
@@ -171,6 +175,7 @@ export function ProductSkuGroupSection({
     try {
       const res = await deactivateProductSkuGroupRequest(productId);
       setGroup(res.group);
+      await onChanged?.();
     } catch (err) {
       setError(apiMessages(err)[0] ?? "Deactivate failed.");
     } finally {
@@ -193,6 +198,7 @@ export function ProductSkuGroupSection({
       setPrimaryId(null);
       setName(`${productName} group`);
       setSellingPrice("");
+      await onChanged?.();
     } catch (err) {
       setError(apiMessages(err)[0] ?? "Delete failed.");
     } finally {

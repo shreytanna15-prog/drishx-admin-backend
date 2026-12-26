@@ -1,6 +1,6 @@
 # Product catalog (SKU master)
 
-Admin **Attributes** + **Product catalog** — parent attribute combinations with **power-range variants**, auto SKU + auto name, **Flat** + **Grid** list views, and **parent family-aware power matrix**.
+Admin **Attributes** + **Product catalog** — parent attribute combinations with **power-range variants**, auto SKU + auto name, **Flat** + **Grid** list views, a tabbed parent hub (Overview / Ranges / Matrix / Add range / Grouping), coating edit, and variant price edit.
 
 **Status (Nov 2026):** Catalog create / list / matrix **shipped**. Flat SKU tree + Grid parent browse cards shipped. Remaining: future attribute lock when parent-attribute edit exists — [DEVELOPER-GUIDE.md](./DEVELOPER-GUIDE.md) §11.
 

@@ -1,42 +1,20 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowLeft, Loader2 } from "lucide-react";
+import { ArrowLeft, Pencil } from "lucide-react";
 import { AdminPage } from "@/components/admin-shell";
 import { DetailSkeleton } from "@/components/admin-skeletons";
-import { AdminTable } from "@/components/admin-table";
-import { CatalogMatrixPanel } from "@/components/catalog/catalog-matrix-panel";
+import { catalogHubHref } from "@/components/catalog/catalog-hub-tabs";
 import { SkuChip } from "@/components/catalog/sku-chip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { AdminApiError } from "@/app/lib/admin-api";
-import {
-  fetchLensProduct,
-  fetchLensProductVariant,
-  updateLensProductVariantRequest,
-  type LensProduct,
-  type LensProductVariant,
-} from "@/app/lib/admin-lens-catalog";
-import { cn } from "@/lib/utils";
+import { useGetLensProductVariant } from "@/app/lib/modules/lens-catalog/query/use-get-lens-product-variant";
 
 const CATALOG_HREF = "/inventory/products-catalog";
 
 const errorBannerClass =
   "rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200";
-
-function errorMessage(err: unknown, fallback: string) {
-  return err instanceof AdminApiError ? err.message : fallback;
-}
 
 function formatMoney(n: number) {
   return n.toFixed(2);
@@ -45,73 +23,12 @@ function formatMoney(n: number) {
 export default function LensProductVariantDetailPage() {
   const params = useParams();
   const id = typeof params.id === "string" ? params.id : "";
-  const [variant, setVariant] = useState<LensProductVariant | null>(null);
-  const [product, setProduct] = useState<LensProduct | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [matrixError, setMatrixError] = useState("");
-  const [toggleBusy, setToggleBusy] = useState(false);
-
-  const load = useCallback(async () => {
-    if (!id) return;
-    try {
-      const res = await fetchLensProductVariant(id);
-      setVariant(res.variant);
-
-      try {
-        const parent = await fetchLensProduct(res.variant.productId);
-        setProduct(parent.product);
-      } catch (err) {
-        setProduct(null);
-        setMatrixError(
-          errorMessage(err, "Failed to load the family power matrix.")
-        );
-      }
-    } catch (err) {
-      setError(errorMessage(err, "Failed to load variant."));
-      setVariant(null);
-      setProduct(null);
-    } finally {
-      setLoading(false);
-    }
-  }, [id]);
-
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- load on mount
-    void load();
-  }, [load]);
-
-  async function toggleActive() {
-    if (!variant) return;
-    setToggleBusy(true);
-    setError("");
-    try {
-      const res = await updateLensProductVariantRequest(variant.id, {
-        isActive: !variant.isActive,
-      });
-      setVariant(res.variant);
-      setProduct((prev) =>
-        prev
-          ? {
-              ...prev,
-              variants: prev.variants.map((v) =>
-                v.id === res.variant.id
-                  ? { ...v, isActive: res.variant.isActive }
-                  : v
-              ),
-            }
-          : prev
-      );
-    } catch (err) {
-      setError(errorMessage(err, "Failed to update status."));
-    } finally {
-      setToggleBusy(false);
-    }
-  }
+  const { data, loading, error } = useGetLensProductVariant(id);
+  const variant = data?.variant ?? null;
 
   if (loading) {
     return (
-      <AdminPage title="Variant" subtitle="Loading…">
+      <AdminPage title="Variant" subtitle="Loading catalog">
         <DetailSkeleton />
       </AdminPage>
     );
@@ -120,7 +37,9 @@ export default function LensProductVariantDetailPage() {
   if (!variant) {
     return (
       <AdminPage title="Variant" subtitle="Not found">
-        {error ? <div className={errorBannerClass}>{error}</div> : null}
+        <div className={errorBannerClass}>
+          {error?.message || "Failed to load variant."}
+        </div>
         <Button asChild variant="outline" className="mt-4 h-9 rounded-xl">
           <Link href={CATALOG_HREF}>
             <ArrowLeft className="size-4" />
@@ -131,15 +50,16 @@ export default function LensProductVariantDetailPage() {
     );
   }
 
+  const parentHref = catalogHubHref(variant.productId, "ranges");
   const attributes = variant.product;
 
   return (
     <AdminPage title={variant.name} subtitle={variant.rangeSummary}>
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Button asChild variant="ghost" className="h-9 gap-1.5 px-2">
-          <Link href={CATALOG_HREF}>
+          <Link href={parentHref}>
             <ArrowLeft className="size-4" />
-            Catalog
+            Ranges
           </Link>
         </Button>
         <SkuChip sku={variant.skuCode} />
@@ -153,32 +73,32 @@ export default function LensProductVariantDetailPage() {
         >
           {variant.isActive ? "Active" : "Inactive"}
         </Badge>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className="h-8 rounded-lg"
-          disabled={toggleBusy}
-          onClick={() => void toggleActive()}
-        >
-          {toggleBusy ? (
-            <Loader2 className="size-3.5 animate-spin" />
-          ) : variant.isActive ? (
-            "Deactivate"
-          ) : (
-            "Activate"
-          )}
+        <Button asChild variant="outline" size="sm" className="h-8 rounded-lg">
+          <Link href={`${CATALOG_HREF}/variants/${variant.id}/edit`}>
+            <Pencil className="size-3.5" />
+            Edit
+          </Link>
         </Button>
       </div>
 
-      {error ? <div className={`${errorBannerClass} mb-4`}>{error}</div> : null}
+      {error ? (
+        <div className={`${errorBannerClass} mb-4`}>{error.message}</div>
+      ) : null}
 
-      <div className="mb-6 grid gap-4 lg:grid-cols-2">
+      <div className="grid gap-4 lg:grid-cols-2">
         <section className="rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-5">
           <h2 className="mb-3 text-sm font-extrabold uppercase tracking-[0.14em] text-(--brand-primary)">
             Variant
           </h2>
           <dl className="grid gap-2 text-sm sm:grid-cols-2">
+            <div>
+              <dt className="text-(--brand-label)">SKU</dt>
+              <dd className="font-semibold">{variant.skuCode}</dd>
+            </div>
+            <div>
+              <dt className="text-(--brand-label)">Name</dt>
+              <dd className="font-semibold">{variant.name}</dd>
+            </div>
             <div>
               <dt className="text-(--brand-label)">Purchase price (₹)</dt>
               <dd className="font-semibold tabular-nums">
@@ -215,8 +135,16 @@ export default function LensProductVariantDetailPage() {
 
         <section className="rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-5">
           <h2 className="mb-3 text-sm font-extrabold uppercase tracking-[0.14em] text-(--brand-primary)">
-            Product attributes
+            Product
           </h2>
+          <p className="mb-3 text-sm text-(--brand-text-muted)">
+            <Link
+              href={parentHref}
+              className="font-semibold text-(--brand-text) hover:underline"
+            >
+              {attributes.attributeSummary}
+            </Link>
+          </p>
           <dl className="grid gap-2 text-sm sm:grid-cols-2">
             <div>
               <dt className="text-(--brand-label)">Family</dt>
@@ -268,97 +196,6 @@ export default function LensProductVariantDetailPage() {
           </dl>
         </section>
       </div>
-
-      {product ? (
-        <CatalogMatrixPanel
-          className="mb-6"
-          variants={product.variants}
-          familyLabel={product.family.name}
-          family={{
-            supportsAdd: product.family.supportsAdd,
-            supportsAxis: product.family.supportsAxis,
-            supportsEye: product.family.supportsEye,
-          }}
-        />
-      ) : matrixError ? (
-        <div className={`${errorBannerClass} mb-6`}>{matrixError}</div>
-      ) : null}
-
-      {product ? (
-        <section className="mb-6">
-          <h2 className="mb-3 text-sm font-extrabold uppercase tracking-[0.14em] text-(--brand-primary)">
-            All variants
-          </h2>
-          <AdminTable>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>SKU</TableHead>
-                  <TableHead>Name</TableHead>
-                  <TableHead>Range</TableHead>
-                  <TableHead>Axis</TableHead>
-                  <TableHead>ADD</TableHead>
-                  <TableHead>Eye</TableHead>
-                  <TableHead className="text-right">Purchase</TableHead>
-                  <TableHead className="text-right">Selling</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Open</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {product.variants.map((v) => (
-                  <TableRow
-                    key={v.id}
-                    className={cn(
-                      v.id === variant.id && "bg-(--brand-input-bg)/40"
-                    )}
-                  >
-                    <TableCell>
-                      <SkuChip sku={v.skuCode} />
-                    </TableCell>
-                    <TableCell className="max-w-[16rem] whitespace-normal">
-                      {v.name}
-                    </TableCell>
-                    <TableCell>{v.rangeLabel}</TableCell>
-                    <TableCell>
-                      {v.axisRef?.name ??
-                        (v.axis != null ? String(v.axis) : "—")}
-                    </TableCell>
-                    <TableCell>{v.addition?.name ?? "—"}</TableCell>
-                    <TableCell>{v.eye ?? "—"}</TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {formatMoney(v.purchasePrice)}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {formatMoney(v.sellingPrice)}
-                    </TableCell>
-                    <TableCell>
-                      {v.isActive ? "Active" : "Inactive"}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Button
-                        asChild
-                        size="sm"
-                        variant="outline"
-                        className="h-8 rounded-lg"
-                      >
-                        <Link
-                          href={`${CATALOG_HREF}/variants/${v.id}`}
-                          onClick={() => {
-                            if (v.id !== variant.id) setLoading(true);
-                          }}
-                        >
-                          Open
-                        </Link>
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </AdminTable>
-        </section>
-      ) : null}
     </AdminPage>
   );
 }

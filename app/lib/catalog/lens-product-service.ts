@@ -1677,7 +1677,10 @@ export async function updateLensProductVariant(
 
   if (priceChanging || deactivating) {
     try {
-      await assertVariantNotLockedByActiveGroup(input.id, "price");
+      await assertVariantNotLockedByActiveGroup(
+        input.id,
+        deactivating && !priceChanging ? "deactivate" : "price"
+      );
     } catch (err) {
       if (err instanceof ProductSkuGroupError) {
         throw new LensProductServiceError(err.message, err.status, err.code);

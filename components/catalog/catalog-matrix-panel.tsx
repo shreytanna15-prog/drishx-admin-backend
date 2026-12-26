@@ -67,6 +67,42 @@ function sheetMatchesAxis(sheet: CatalogMatrixSheet, axis: number): boolean {
   });
 }
 
+function sheetAxis(sheet: CatalogMatrixSheet): number | null {
+  for (const row of sheet.rows) {
+    const raw = row.stub.axis;
+    if (raw == null || raw === "—") continue;
+    const n = Number(raw);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+function SheetTitle({
+  sheet,
+  onSelectAxis,
+}: {
+  sheet: CatalogMatrixSheet;
+  onSelectAxis?: (axis: number) => void;
+}) {
+  const axis = sheetAxis(sheet);
+  if (onSelectAxis && axis != null) {
+    return (
+      <button
+        type="button"
+        onClick={() => onSelectAxis(axis)}
+        className="text-left text-xs font-extrabold uppercase tracking-[0.12em] text-(--brand-primary) hover:underline"
+      >
+        {sheet.title}
+      </button>
+    );
+  }
+  return (
+    <h3 className="text-xs font-extrabold uppercase tracking-[0.12em] text-(--brand-primary)">
+      {sheet.title}
+    </h3>
+  );
+}
+
 function baselineDraft(
   leaf: CatalogMatrixStockLeafView | undefined
 ): Draft {
@@ -108,6 +144,7 @@ export function CatalogMatrixPanel({
   onAddToCart,
   addingToCart = false,
   suppliers,
+  onSelectAxis,
 }: {
   variants: VariantLike[];
   family: CatalogMatrixFamilyCaps;
@@ -126,6 +163,7 @@ export function CatalogMatrixPanel({
   ) => Promise<void> | void;
   addingToCart?: boolean;
   suppliers?: Array<{ id: string; name: string }>;
+  onSelectAxis?: (axis: number) => void;
 }) {
   const highlightRef = useRef<HTMLDivElement | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
@@ -588,6 +626,7 @@ export function CatalogMatrixPanel({
                 selectedKeys={selectedKeys}
                 onToggleCell={toggleCellKey}
                 onToggleBatch={toggleKeysBatch}
+                onSelectAxis={onSelectAxis}
               />
             </div>
           );
@@ -618,6 +657,7 @@ function CatalogMatrixTable({
   selectedKeys,
   onToggleCell,
   onToggleBatch,
+  onSelectAxis,
 }: {
   sheet: CatalogMatrixSheet;
   editable: boolean;
@@ -628,13 +668,12 @@ function CatalogMatrixTable({
   selectedKeys: Set<string>;
   onToggleCell: (key: string) => void;
   onToggleBatch: (keys: string[]) => void;
+  onSelectAxis?: (axis: number) => void;
 }) {
   if (sheet.rows.length === 0 || sheet.dataColumns.length === 0) {
     return (
       <div className="rounded-xl border border-(--brand-card-border) p-4">
-        <h3 className="text-xs font-extrabold uppercase tracking-[0.12em] text-(--brand-primary)">
-          {sheet.title}
-        </h3>
+        <SheetTitle sheet={sheet} onSelectAxis={onSelectAxis} />
         <p className="mt-1 text-xs text-(--brand-text-muted)">
           No powers to display for this sheet.
         </p>
@@ -647,9 +686,7 @@ function CatalogMatrixTable({
   return (
     <div className="overflow-hidden rounded-xl border border-(--brand-card-border)">
       <div className="border-b border-(--brand-card-border) bg-(--brand-input-bg)/40 px-3 py-2">
-        <h3 className="text-xs font-extrabold uppercase tracking-[0.12em] text-(--brand-primary)">
-          {sheet.title}
-        </h3>
+        <SheetTitle sheet={sheet} onSelectAxis={onSelectAxis} />
         <p className="mt-0.5 text-[11px] text-(--brand-text-muted)">
           {sheet.subtitle}
         </p>

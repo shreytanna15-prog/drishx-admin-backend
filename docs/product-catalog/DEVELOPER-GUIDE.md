@@ -26,8 +26,10 @@
 | Attributes UI | `app/(admin)/inventory/attributes/page.tsx` (+ `power-range-tab.tsx`) |
 | Products list (Flat / Grid) | `app/(admin)/inventory/products-catalog/page.tsx` |
 | Create parent + variants | `app/(admin)/inventory/products-catalog/new/page.tsx` |
-| Parent detail + matrix + add ranges | `app/(admin)/inventory/products-catalog/[id]/page.tsx` |
-| Variant detail | `app/(admin)/inventory/products-catalog/variants/[id]/page.tsx` |
+| Parent hub (tabs) | `app/(admin)/inventory/products-catalog/[id]/page.tsx` |
+| Parent edit (coating) | `app/(admin)/inventory/products-catalog/[id]/edit/page.tsx` |
+| Variant hub | `app/(admin)/inventory/products-catalog/variants/[id]/page.tsx` |
+| Variant edit (prices + active) | `app/(admin)/inventory/products-catalog/variants/[id]/edit/page.tsx` |
 | Reusable catalog UI | `components/catalog/` (`SkuChip`, `CatalogSelectField`, `PowerRangeMultiSelect`, `AxisMultiSelect`, `AdditionMultiSelect`, `VariantPreviewTable`, `CatalogMatrixPanel`) |
 | Family matrix composer | `app/lib/catalog/catalog-matrix.ts` (+ `catalog-matrix.test.ts`) |
 | Admin client wrappers | `app/lib/admin-lens-catalog.ts` |
@@ -76,7 +78,7 @@ LensProductVariant
   purchasePrice · sellingPrice (default 0), isActive
         │
         ▼
-Admin UI — Flat (SKU tree) + Grid (parent cards); parent detail + add ranges; variant matrix
+Admin UI — Flat (SKU tree) + Grid (parent cards); parent hub tabs + edit; variant hub + price edit
 ```
 
 **Not in this slice:** ExactPower / stock leaf rows (see stock-management).
@@ -223,10 +225,12 @@ Validation: Family + Base required; other parent FKs optional but must be active
 | Attributes | `/inventory/attributes` | Tabs for all masters + Power range |
 | Catalog | `/inventory/products-catalog` | **Flat** = SKU tree; **Grid** = parent browse cards → `[id]` |
 | New | `/inventory/products-catalog/new` | Parent attrs (Family/Base required); multi ranges; live preview |
-| Parent | `/inventory/products-catalog/[id]` | Family matrix; variants table; add ranges; Coating in attribute summary |
-| Variant | `/inventory/products-catalog/variants/[id]` | Variant card + parent attrs (incl. Coating) + matrix + siblings |
+| Parent hub | `/inventory/products-catalog/[id]` | Tabs: Overview, Ranges (default), Matrix, Add range, Grouping. `?tab=` in URL. Missing/invalid tab → Ranges. `?axis=` without tab opens Matrix. Matrix sheet title click sets `?tab=matrix&axis=`. Grouping save/activate/deactivate/delete refetches the parent |
+| Parent edit | `/inventory/products-catalog/[id]/edit` | Coating only. Family / base / index stay locked. Current coating stays in the list even if inactive |
+| Variant hub | `/inventory/products-catalog/variants/[id]` | This range only: identity, prices, status, Edit. No family matrix or siblings |
+| Variant edit | `/inventory/products-catalog/variants/[id]/edit` | Purchase price, selling price, active. PATCH existing variant route. Used ranges stay selectable on Add range so remaining axis/ADD/eye combos can be created |
 
-Reusable pieces: `SkuChip`, fields in `catalog-field.tsx`, `VariantPreviewTable`, `CatalogMatrixPanel`, plus shared `AdminTable` / `AdminSelect` / `AdminPage`.
+Reusable pieces: `SkuChip`, fields in `catalog-field.tsx`, `VariantPreviewTable`, `CatalogMatrixPanel`, hub tabs / overview / ranges table / add-range form, plus shared `AdminTable` / `AdminSelect` / `AdminPage`. Live stock stays on `/inventory/stock-matrix/[id]`.
 
 ### 6.1 UI styles / patterns (follow existing catalog screens)
 
