@@ -140,6 +140,19 @@ export default function LensProductVariantDetailPage() {
                   (variant.axis != null ? String(variant.axis) : "—")}
               </dd>
             </div>
+            {variant.skuGroupId ? (
+              <div className="sm:col-span-2">
+                <dt className="text-(--brand-label)">Group</dt>
+                <dd className="font-semibold">
+                  <Link
+                    href={`${CATALOG_HREF}/groups/${variant.skuGroupId}`}
+                    className="text-(--brand-primary) hover:underline"
+                  >
+                    {variant.skuGroupLabel ?? "Open group"}
+                  </Link>
+                </dd>
+              </div>
+            ) : null}
             <div>
               <dt className="text-(--brand-label)">Child SKUs</dt>
               <dd className="font-semibold tabular-nums">{childCount}</dd>

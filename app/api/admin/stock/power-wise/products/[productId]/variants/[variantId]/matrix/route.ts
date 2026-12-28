@@ -23,7 +23,9 @@ export async function GET(req: NextRequest, ctx: Ctx) {
 
   try {
     const { productId, variantId } = await ctx.params;
-    const data = await getPowerWiseVariantMatrix(productId, variantId);
+    const data = await getPowerWiseVariantMatrix(productId, variantId, undefined, {
+      followOpenSession: req.nextUrl.searchParams.get("session") === "open",
+    });
     return NextResponse.json(data);
   } catch (error) {
     if (error instanceof PowerWiseStockError) {

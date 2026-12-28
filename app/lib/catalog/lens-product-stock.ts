@@ -64,6 +64,8 @@ export type CatalogMatrixStockResponse = {
     eye: string | null;
     addition: { value: number | null } | null;
     addMin: number | null;
+    skuGroupId: string | null;
+    skuGroupLabel: string | null;
   }>;
   /** Leaves keyed by encodeStockLeafKey(variantId, sph, cyl). Missing → display 0 / –. */
   leaves: Record<string, CatalogStockLeafDto>;
@@ -148,6 +150,8 @@ export async function getCatalogProductMatrixStock(
     eye: v.eye,
     addition: v.addition,
     addMin: v.addMin,
+    skuGroupId: v.skuGroupId ?? null,
+    skuGroupLabel: v.skuGroupLabel ?? null,
   }));
 
   const matrix = buildCatalogMatrix(toCatalogMatrixVariants(variants), family, {
@@ -196,6 +200,8 @@ export async function saveCatalogProductMatrixRules(input: {
         eye: v.eye,
         addition: v.addition,
         addMin: v.addMin,
+        skuGroupId: v.skuGroupId,
+        skuGroupLabel: v.skuGroupLabel,
       }))
     ),
     family,

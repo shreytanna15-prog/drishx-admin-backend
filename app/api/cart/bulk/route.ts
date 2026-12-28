@@ -9,6 +9,10 @@ import {
   type UpsertCartReservationInput,
 } from "../../../lib/cart-reservations";
 import { assertLegacySelfServeAllowed } from "../../../lib/catalog/catalog-order-feature-flags";
+import {
+  loadSkuGroupIdentityByPower,
+  type SkuGroupIdentity,
+} from "../../../lib/catalog/product-sku-group-identity";
 
 const CART_SUPPORTED_LENS_TYPES: LensType[] = [
   LensType.SINGLE_VISION,
@@ -45,7 +49,8 @@ function familyToLensType(code: string): LensType | null {
 async function parseBulkLine(
   raw: unknown,
   actingUserId: string,
-  actorRole: string
+  actorRole: string,
+  groupsByPower: Map<string, SkuGroupIdentity>
 ): Promise<
   | { ok: true; line: UpsertCartReservationInput }
   | { ok: false; error: string; code?: string; status?: number }
@@ -99,7 +104,8 @@ async function parseBulkLine(
         status: 400,
       };
     }
-    const unitPrice = Number(leaf.lensProductVariant.sellingPrice);
+    const skuGroup = groupsByPower.get(powerId);
+    const unitPrice = skuGroup?.sellingPrice ?? Number(leaf.lensProductVariant.sellingPrice);
     if (!Number.isFinite(unitPrice) || unitPrice < 0) {
       return { ok: false, error: "Catalog power is not priced." };
     }
@@ -124,7 +130,7 @@ async function parseBulkLine(
         eye: typeof line.eye === "string" ? line.eye : null,
         brand: leaf.lensProductVariant.name,
         coating: typeof line.coating === "string" ? line.coating : null,
-        item: leaf.lensProductVariant.name,
+        item: skuGroup?.label ?? leaf.lensProductVariant.name,
         lensTypeLabel: leaf.lensProductVariant.product.family.name,
       },
     };
@@ -224,9 +230,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const groupsByPower = await loadSkuGroupIdentityByPower(
+      rawLines.flatMap((raw: { lensProductPowerId?: unknown } | null) =>
+        typeof raw?.lensProductPowerId === "string" && raw.lensProductPowerId.trim()
+          ? [raw.lensProductPowerId.trim()]
+          : []
+      )
+    );
     const lines: UpsertCartReservationInput[] = [];
     for (const raw of rawLines) {
-      const parsed = await parseBulkLine(raw, actingUserId, session.role);
+      const parsed = await parseBulkLine(raw, actingUserId, session.role, groupsByPower);
       if (!parsed.ok) {
         return NextResponse.json(
           { error: parsed.error, code: parsed.code },

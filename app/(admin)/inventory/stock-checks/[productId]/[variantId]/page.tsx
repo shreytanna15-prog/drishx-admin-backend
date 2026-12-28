@@ -23,6 +23,7 @@ import {
 import {
   downloadStockCheckCountExport,
   fetchPowerWiseVariantMatrix,
+  findSheetSession,
   type PowerWiseVariantMatrix,
 } from "@/app/lib/admin-power-wise-stock";
 
@@ -47,7 +48,9 @@ export default function StockCheckMatrixPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchPowerWiseVariantMatrix(productId, variantId);
+      const res = await fetchPowerWiseVariantMatrix(productId, variantId, {
+        followOpenSession: true,
+      });
       setData(res);
     } catch (err) {
       setError(
@@ -69,17 +72,15 @@ export default function StockCheckMatrixPage() {
         limit: 100,
       });
       const match =
-        res.items.find(
-          (s) =>
-            s.productId === productId &&
-            (s.seedVariantId === variantId ||
-              (data?.groupKey != null && s.groupKey === data.groupKey))
-        ) ?? null;
+        findSheetSession(res.items, productId, {
+          groupKey: data?.groupKey ?? "",
+          variantIds: [variantId, ...(data?.variants.map((v) => v.id) ?? [])],
+        }) ?? null;
       setSheetSession(match);
     } catch {
       setSheetSession(null);
     }
-  }, [productId, variantId, data?.groupKey]);
+  }, [productId, variantId, data]);
 
   useEffect(() => {
     void load();

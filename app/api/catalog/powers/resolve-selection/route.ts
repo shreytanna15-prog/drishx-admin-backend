@@ -29,6 +29,10 @@ export async function POST(req: NextRequest) {
       body?.groupId == null || String(body.groupId).trim() === ""
         ? null
         : String(body.groupId).trim();
+    const rangeKey =
+      body?.rangeKey == null || String(body.rangeKey).trim() === ""
+        ? null
+        : String(body.rangeKey).trim();
     if (!Number.isFinite(sph) || !Number.isFinite(cyl) || (axis !== null && !Number.isFinite(axis))) {
       return NextResponse.json(
         { error: "sph, cyl (and axis when provided) must be finite numbers.", code: "VALIDATION" },
@@ -47,6 +51,7 @@ export async function POST(req: NextRequest) {
       cyl,
       axis,
       groupId,
+      rangeKey,
       addition,
       eye,
     });

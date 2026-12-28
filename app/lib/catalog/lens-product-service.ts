@@ -14,18 +14,32 @@ import { formatPowerRangeCompact } from "./catalog-power-select-options";
 import { steppedRange } from "./lens-product-range";
 import {
   buildLensProductBaseCode,
+  buildLensProductFlatGroupName,
   buildLensProductName,
   buildLensProductSkuCode,
 } from "./lens-product-sku";
 import {
-  assertVariantNotLockedByActiveGroup,
-} from "./product-sku-group-crud";
+  lockLensProduct,
+  syncSkuGroupMembership,
+  writeRangeCard,
+} from "./range-card-write";
 import { ProductSkuGroupError } from "./product-sku-group-errors";
 import {
   collapseVariantsToRangeCards,
+  rangeCardKey,
   serializedVariantToRangeInput,
   serializeRangeCard,
+  type CatalogRangeCard,
+  type RangeCardVariantInput,
 } from "./catalog-range-card";
+import { collapseToSellProducts } from "./catalog-sell-product";
+import { formatSkuGroupRanges } from "./product-sku-group-name";
+import { isProductSkuGroupingEnabled } from "./product-sku-group-feature-flags";
+import {
+  findSkuGroupIdsByLabel,
+  loadSkuGroupIdentityByVariant,
+  skuGroupLabelFor,
+} from "./product-sku-group-identity";
 
 export { steppedRange };
 export {
@@ -98,6 +112,20 @@ const parentInclude = {
       addition: true,
     },
     orderBy: [{ updatedAt: "desc" as const }],
+  },
+  skuGroups: {
+    where: { isActive: true },
+    orderBy: { createdAt: "asc" as const },
+    select: {
+      id: true,
+      name: true,
+      sellingPrice: true,
+      primaryVariantId: true,
+      members: {
+        orderBy: { sortOrder: "asc" as const },
+        select: { variantId: true },
+      },
+    },
   },
 } satisfies Prisma.LensProductInclude;
 
@@ -221,7 +249,10 @@ function nestedProductAttrs(row: ParentRow) {
   };
 }
 
-export function serializeLensProductVariant(row: VariantRow) {
+export function serializeLensProductVariant(
+  row: VariantRow,
+  skuGroup?: { id: string; label: string } | null
+) {
   const p = row.product;
   const sphMin = Number(row.sphMin);
   const sphMax = Number(row.sphMax);
@@ -247,6 +278,8 @@ export function serializeLensProductVariant(row: VariantRow) {
     purchasePrice: Number(row.purchasePrice),
     sellingPrice: Number(row.sellingPrice),
     isActive: row.isActive,
+    skuGroupId: skuGroup?.id ?? null,
+    skuGroupLabel: skuGroup?.label ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     powerRange: serializePowerRange(row.powerRange),
@@ -299,11 +332,38 @@ export function serializeLensProductVariant(row: VariantRow) {
 }
 
 export function serializeLensProduct(row: ParentRow) {
+  const byId = new Map(row.variants.map((v) => [v.id, v]));
+  const groupByCard = new Map<string, { id: string; label: string }>();
+  const skuGroups = (isProductSkuGroupingEnabled() ? row.skuGroups ?? [] : []).map(
+    (g) => {
+      const members = g.members.flatMap((m) => {
+        const v = byId.get(m.variantId);
+        return v ? [v] : [];
+      });
+      const label = skuGroupLabelFor(g.name, row, members);
+      for (const v of members) {
+        groupByCard.set(rangeCardKey(v.powerRangeId, v.axisId), {
+          id: g.id,
+          label,
+        });
+      }
+      return {
+        id: g.id,
+        label,
+        sellingPrice: Number(g.sellingPrice),
+        primaryVariantId: g.primaryVariantId,
+        memberVariantIds: g.members.map((m) => m.variantId),
+      };
+    }
+  );
   const variants = row.variants.map((v) =>
-    serializeLensProductVariant({
-      ...v,
-      product: nestedProductAttrs(row),
-    } as VariantRow)
+    serializeLensProductVariant(
+      {
+        ...v,
+        product: nestedProductAttrs(row),
+      } as VariantRow,
+      groupByCard.get(rangeCardKey(v.powerRangeId, v.axisId))
+    )
   );
   return {
     id: row.id,
@@ -345,6 +405,7 @@ export function serializeLensProduct(row: ParentRow) {
       .join(" · "),
     variantCount: variants.length,
     rangeCount: countSerializedRangeCards(variants),
+    skuGroups,
     variants,
   };
 }
@@ -377,7 +438,7 @@ async function rangeSiblingsForVariant(row: {
 function rangeCardForSiblings(
   siblings: VariantRow[]
 ): ReturnType<typeof serializeRangeCard> | null {
-  const serialized = siblings.map(serializeLensProductVariant);
+  const serialized = siblings.map((s) => serializeLensProductVariant(s));
   const cards = collapseVariantsToRangeCards(
     serialized.map(serializedVariantToRangeInput)
   );
@@ -1040,10 +1101,39 @@ async function createVariantsForParent(opts: {
     eye: true,
   } satisfies Prisma.LensProductVariantSelect;
 
+  await lockLensProduct(opts.tx, opts.productId);
   const existing = await opts.tx.lensProductVariant.findMany({
     where: { productId: opts.productId },
-    select: variantSelect,
+    select: {
+      ...variantSelect,
+      purchasePrice: true,
+      sellingPrice: true,
+      isActive: true,
+      skuGroupMember: {
+        select: { group: { select: { id: true, isActive: true, sellingPrice: true } } },
+      },
+    },
+    orderBy: [{ isActive: "desc" }, { skuCode: "asc" }],
   });
+  const cardDefaults = new Map<
+    string,
+    { purchasePrice: number; sellingPrice: number; isActive: boolean; groupId: string | null }
+  >();
+  for (const row of existing) {
+    const key = rangeCardKey(row.powerRangeId, row.axisId);
+    const group = row.skuGroupMember?.group;
+    const card = cardDefaults.get(key) ?? {
+      purchasePrice: Number(row.purchasePrice),
+      sellingPrice: Number(row.sellingPrice),
+      isActive: row.isActive,
+      groupId: null,
+    };
+    if (group) {
+      card.groupId = group.id;
+      if (group.isActive) card.sellingPrice = Number(group.sellingPrice);
+    }
+    cardDefaults.set(key, card);
+  }
   const existingByIdentity = new Map(
     existing.map((row) => [variantIdentityKey(row), row])
   );
@@ -1069,10 +1159,25 @@ async function createVariantsForParent(opts: {
   }
 
   const createdRows = await opts.tx.lensProductVariant.createManyAndReturn({
-    data: missing.map((plan) => buildVariantCreateData(opts, plan)),
+    data: missing.map((plan) => {
+      const card = cardDefaults.get(rangeCardKey(plan.powerRangeId, plan.axisId));
+      return buildVariantCreateData(
+        card ? { productId: opts.productId, ...card } : opts,
+        plan
+      );
+    }),
     skipDuplicates: true,
-    select: { id: true, skuCode: true },
+    select: { id: true, skuCode: true, powerRangeId: true, axisId: true },
   });
+  const touchedGroups = new Set(
+    createdRows.flatMap((row) => {
+      const groupId = cardDefaults.get(rangeCardKey(row.powerRangeId, row.axisId))?.groupId;
+      return groupId ? [groupId] : [];
+    })
+  );
+  for (const groupId of touchedGroups) {
+    await syncSkuGroupMembership(opts.tx, groupId);
+  }
   const createdSkus = createdRows.map((row) => row.skuCode);
   const createdSet = new Set(createdSkus);
   const notCreated = missing.filter((plan) => !createdSet.has(plan.skuCode));
@@ -1360,8 +1465,9 @@ export async function getLensProductVariant(id: string) {
     throw new LensProductServiceError("Variant not found.", 404, "NOT_FOUND");
   }
   const siblings = await rangeSiblingsForVariant(row);
+  const groups = await loadSkuGroupIdentityByVariant(siblings.map((s) => s.id));
   return {
-    ...serializeLensProductVariant(row),
+    ...serializeLensProductVariant(row, groups.values().next().value),
     rangeCard: rangeCardForSiblings(siblings),
   };
 }
@@ -1422,7 +1528,7 @@ export async function listLensProductVariants(params: {
   ]);
 
   return {
-    items: rows.map(serializeLensProductVariant),
+    items: rows.map((r) => serializeLensProductVariant(r)),
     total,
     page,
     limit,
@@ -1454,7 +1560,11 @@ export async function listLensProducts(params: {
   }
   if (params.q?.trim()) {
     const q = params.q.trim();
+    const groupIds = await findSkuGroupIdsByLabel(q);
     where.OR = [
+      ...(groupIds.length > 0
+        ? [{ skuGroups: { some: { id: { in: groupIds } } } }]
+        : []),
       { baseCode: { contains: q, mode: "insensitive" } },
       { family: { code: { contains: q, mode: "insensitive" } } },
       { base: { code: { contains: q, mode: "insensitive" } } },
@@ -1483,6 +1593,183 @@ export async function listLensProducts(params: {
     page,
     limit,
     hasMore: page * limit < total,
+  };
+}
+
+/**
+ * Sell view: one row per active SKU group, plus one row per ungrouped
+ * product × power range holding its axis cards.
+ */
+export async function listCatalogSellProducts(params: {
+  q?: string;
+  familyId?: string;
+  baseId?: string;
+  materialId?: string;
+  coatingId?: string;
+  powerRangeId?: string;
+  isActive?: boolean | null;
+  page?: number;
+  limit?: number;
+}) {
+  const page = Math.max(1, params.page ?? 1);
+  const limit = Math.min(100, Math.max(1, params.limit ?? 20));
+  const where: Prisma.LensProductWhereInput = {};
+  if (params.familyId) where.familyId = params.familyId;
+  if (params.baseId) where.baseId = params.baseId;
+  if (params.materialId) where.materialId = params.materialId;
+  if (params.coatingId) where.coatingId = params.coatingId;
+  if (params.powerRangeId) {
+    where.variants = { some: { powerRangeId: params.powerRangeId } };
+  }
+  const q = params.q?.trim() ?? "";
+  if (q) {
+    const groupIds = await findSkuGroupIdsByLabel(q);
+    const has = { contains: q, mode: "insensitive" as const };
+    where.OR = [
+      { family: { code: has } },
+      { base: { code: has } },
+      { material: { code: has } },
+      { coating: { code: has } },
+      { coating: { name: has } },
+      { variants: { some: { OR: [{ skuCode: has }, { name: has }] } } },
+      ...(groupIds.length > 0
+        ? [{ skuGroups: { some: { id: { in: groupIds } } } }]
+        : []),
+    ];
+  }
+
+  const parents = await prisma.lensProduct.findMany({
+    where,
+    include: parentInclude,
+  });
+  const needle = q.toLowerCase();
+  const matches = (...values: Array<string | null | undefined>) =>
+    !needle || values.some((v) => v?.toLowerCase().includes(needle));
+
+  type Card = CatalogRangeCard<RangeCardVariantInput>;
+  type Row = {
+    key: string;
+    kind: "group" | "range";
+    productId: string;
+    groupId: string | null;
+    label: string;
+    attributeSummary: string;
+    rangeLabel: string;
+    sellingPrice: number | null;
+    sphMin: number;
+    sphMax: number;
+    cylMin: number;
+    cylMax: number;
+    isActive: boolean;
+    statusMixed: boolean;
+    cards: ReturnType<typeof serializeRangeCard>[];
+  };
+  const rows: Row[] = [];
+
+  const pushRow = (
+    base: Pick<Row, "key" | "kind" | "productId" | "groupId" | "label" | "attributeSummary" | "rangeLabel" | "sellingPrice">,
+    cards: Card[]
+  ) => {
+    const reps = cards.map((c) => c.representative);
+    const children = cards.flatMap((c) => c.children);
+    const isActive = cards.some((c) => c.isActive);
+    rows.push({
+      ...base,
+      sphMin: Math.min(...reps.map((r) => r.sphMin)),
+      sphMax: Math.max(...reps.map((r) => r.sphMax)),
+      cylMin: Math.min(...reps.map((r) => r.cylMin)),
+      cylMax: Math.max(...reps.map((r) => r.cylMax)),
+      isActive,
+      statusMixed: isActive && children.some((c) => !c.isActive),
+      cards: cards.map(serializeRangeCard),
+    });
+  };
+
+  for (const parent of parents) {
+    const product = serializeLensProduct(parent);
+    const parentHit = matches(
+      product.family.code,
+      product.base.code,
+      product.material?.code,
+      product.coating?.code,
+      product.coating?.name
+    );
+    const cardHit = (c: Card) =>
+      parentHit ||
+      matches(c.displayName, c.displaySku) ||
+      c.children.some((v) => matches(v.skuCode, v.name));
+    const statusOk = (active: boolean) =>
+      params.isActive == null || params.isActive === active;
+    const rangeOk = (c: Card) =>
+      !params.powerRangeId || c.powerRangeId === params.powerRangeId;
+
+    const sell = collapseToSellProducts(
+      product.variants.map(serializedVariantToRangeInput),
+      product.skuGroups
+    );
+    const byRange = new Map<string, Card[]>();
+    for (const item of sell) {
+      if (item.kind === "group") {
+        if (!statusOk(item.isActive) || !item.cards.some(rangeOk)) continue;
+        if (!matches(item.label) && !item.cards.some(cardHit)) continue;
+        pushRow(
+          {
+            key: item.key,
+            kind: "group",
+            productId: product.id,
+            groupId: item.groupId,
+            label: item.label,
+            attributeSummary: product.attributeSummary,
+            rangeLabel: formatSkuGroupRanges(item.cards.map((c) => c.representative)),
+            sellingPrice: item.sellingPrice,
+          },
+          item.cards
+        );
+        continue;
+      }
+      const c = item.card;
+      if (!statusOk(c.isActive) || !rangeOk(c) || !cardHit(c)) continue;
+      const list = byRange.get(c.powerRangeId);
+      if (list) list.push(c);
+      else byRange.set(c.powerRangeId, [c]);
+    }
+    for (const [powerRangeId, cards] of byRange) {
+      const r = cards[0]!.representative;
+      pushRow(
+        {
+          key: `${product.id}::${powerRangeId}`,
+          kind: "range",
+          productId: product.id,
+          groupId: null,
+          label: buildLensProductFlatGroupName({
+            familyCode: product.family.code,
+            baseCode: product.base.code,
+            materialCode: product.material?.code ?? null,
+            indexCode: product.index?.code ?? null,
+            coatingLabel: product.coating?.name?.trim() || product.coating?.code || null,
+            colorLabel: product.color?.name?.trim() || product.color?.code || null,
+            sphMin: r.sphMin,
+            sphMax: r.sphMax,
+            cylMin: r.cylMin,
+            cylMax: r.cylMax,
+          }),
+          attributeSummary: product.attributeSummary,
+          rangeLabel: cards[0]!.rangeLabel,
+          sellingPrice: null,
+        },
+        cards.toSorted((a, b) => (b.axis ?? -1) - (a.axis ?? -1))
+      );
+    }
+  }
+
+  rows.sort((a, b) => a.label.localeCompare(b.label) || a.key.localeCompare(b.key));
+  const start = (page - 1) * limit;
+  return {
+    items: rows.slice(start, start + limit),
+    total: rows.length,
+    page,
+    limit,
+    hasMore: page * limit < rows.length,
   };
 }
 
@@ -1701,93 +1988,31 @@ export type UpdateLensProductVariantInput = {
 export async function updateLensProductVariant(
   input: UpdateLensProductVariantInput
 ) {
-  const existing = await prisma.lensProductVariant.findUnique({
-    where: { id: input.id },
-  });
-  if (!existing) {
-    throw new LensProductServiceError("Variant not found.", 404, "NOT_FOUND");
-  }
-
-  const siblings = await rangeSiblingsForVariant(existing);
-  const nextSelling =
+  const sellingPrice =
     input.sellingPrice !== undefined
       ? normalizeMoney(input.sellingPrice, "sellingPrice")
       : undefined;
-  const nextPurchase =
+  const purchasePrice =
     input.purchasePrice !== undefined
       ? normalizeMoney(input.purchasePrice, "purchasePrice")
       : undefined;
 
-  const priceChanging =
-    nextSelling !== undefined &&
-    siblings.some((s) => Number(s.sellingPrice) !== Number(nextSelling));
-  const deactivating =
-    input.isActive === false && siblings.some((s) => s.isActive);
-
-  if (priceChanging || deactivating) {
-    for (const sibling of siblings) {
-      try {
-        await assertVariantNotLockedByActiveGroup(
-          sibling.id,
-          deactivating && !priceChanging ? "deactivate" : "price"
-        );
-      } catch (err) {
-        if (err instanceof ProductSkuGroupError) {
-          throw new LensProductServiceError(
-            deactivating
-              ? "Cannot deactivate this range while it is in an active group. Deactivate the group or remove this range first."
-              : err.message,
-            err.status,
-            err.code
-          );
-        }
-        throw err;
-      }
+  try {
+    await prisma.$transaction((tx) =>
+      writeRangeCard(tx, {
+        variantId: input.id,
+        purchasePrice,
+        sellingPrice,
+        isActive: input.isActive,
+        actorUserId: input.actorUserId,
+      })
+    );
+  } catch (err) {
+    if (err instanceof ProductSkuGroupError) {
+      throw new LensProductServiceError(err.message, err.status, err.code);
     }
+    throw err;
   }
 
-  const data: Prisma.LensProductVariantUpdateManyMutationInput = {};
-  if (nextPurchase !== undefined) {
-    data.purchasePrice = dec(nextPurchase);
-  }
-  if (nextSelling !== undefined) {
-    data.sellingPrice = dec(nextSelling);
-  }
-  if (input.isActive !== undefined) data.isActive = input.isActive;
-
-  await prisma.lensProductVariant.updateMany({
-    where: { id: { in: siblings.map((s) => s.id) } },
-    data,
-  });
-
-  const row = await prisma.lensProductVariant.findUniqueOrThrow({
-    where: { id: input.id },
-    include: variantInclude,
-  });
-  const updatedSiblings = await rangeSiblingsForVariant(row);
-
-  await recordAuditEvent(prisma, {
-    action: AuditAction.SETTINGS_UPDATED,
-    module: AuditModule.INVENTORY,
-    entityType: "LensProductVariant",
-    entityId: row.id,
-    actor: {
-      actorType: "HUMAN",
-      actorUserId: input.actorUserId,
-      actorName: null,
-    },
-    context: {
-      event: "LENS_PRODUCT_RANGE_CARD_UPDATED",
-      skuCode: row.skuCode,
-      powerRangeId: row.powerRangeId,
-      axisId: row.axisId,
-      childVariantIds: updatedSiblings.map((s) => s.id),
-    },
-    activityMessage: `Lens range updated: ${row.skuCode}`,
-  });
-
-  return {
-    ...serializeLensProductVariant(row),
-    rangeCard: rangeCardForSiblings(updatedSiblings),
-  };
+  return getLensProductVariant(input.id);
 }

@@ -20,6 +20,10 @@ import {
   rangeCardKey,
   serializedVariantToRangeInput,
 } from "@/app/lib/catalog/catalog-range-card";
+import {
+  buildSkuGroupName,
+  storedSkuGroupName,
+} from "@/app/lib/catalog/product-sku-group-name";
 import { useGetProductSkuGroups } from "@/app/lib/modules/lens-catalog/query/use-get-product-sku-groups";
 import { TableSkeleton } from "@/components/admin-skeletons";
 import { SkuChip } from "@/components/catalog/sku-chip";
@@ -122,10 +126,8 @@ function GroupEditor({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [errorLines, setErrorLines] = useState<string[]>([]);
-  const [name, setName] = useState(
-    selectedId === "new"
-      ? `${productName?.trim() || "SKU"} group`
-      : (selectedGroup?.name ?? "")
+  const [customName, setCustomName] = useState<string | null>(
+    selectedGroup?.name ?? null
   );
   const [sellingPrice, setSellingPrice] = useState(
     selectedId === "new" ? "" : String(selectedGroup?.sellingPrice ?? "")
@@ -142,6 +144,20 @@ function GroupEditor({
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewAxisKey, setPreviewAxisKey] = useState<string | null>(null);
   const memberSet = useMemo(() => new Set(memberCardKeys), [memberCardKeys]);
+  const generatedName = useMemo(() => {
+    const ranges = cards.filter((c) => memberSet.has(c.key)).map((c) => c.representative);
+    const product = variants[0]?.product;
+    return product ? buildSkuGroupName(product, ranges) : productName;
+  }, [cards, memberSet, variants, productName]);
+  const name = customName ?? generatedName;
+  const storedName = storedSkuGroupName(customName, generatedName);
+  const dirty =
+    !selectedGroup ||
+    storedName !== (selectedGroup.name ?? null) ||
+    Number(sellingPrice) !== selectedGroup.sellingPrice ||
+    memberCardKeys.length !== initialKeys.length ||
+    memberCardKeys.some((k, i) => k !== initialKeys[i]) ||
+    primaryCardKey !== initialPrimaryKey(selectedGroup, variants, initialKeys);
 
   function childIdsForKeys(keys: string[]) {
     return keys.flatMap((key) => {
@@ -167,7 +183,7 @@ function GroupEditor({
     });
   }
 
-  async function save() {
+  async function save(): Promise<boolean> {
     setBusy(true);
     setError("");
     setErrorLines([]);
@@ -175,11 +191,11 @@ function GroupEditor({
       const price = Number(sellingPrice);
       if (!(price > 0)) {
         setError("Group selling price must be greater than zero.");
-        return;
+        return false;
       }
       if (memberCardKeys.length < 2) {
         setError("Select at least two range cards.");
-        return;
+        return false;
       }
       const mismatch = memberCardKeys.some((key) => {
         const card = cards.find((c) => c.key === key);
@@ -189,11 +205,11 @@ function GroupEditor({
         setError(
           "A selected range has mismatched child prices. Save the range prices first."
         );
-        return;
+        return false;
       }
       const primaryCard = cards.find((c) => c.key === primaryCardKey);
       const payload = {
-        name: name.trim() || null,
+        name: storedName,
         sellingPrice: price,
         primaryVariantId: primaryCard?.representative.id ?? null,
         memberVariantIds: childIdsForKeys(memberCardKeys),
@@ -205,10 +221,12 @@ function GroupEditor({
       await onReload();
       onSelectedId(res.group.id);
       await onChanged?.();
+      return true;
     } catch (err) {
       const lines = apiMessages(err);
       setError(lines[0] ?? "Save failed.");
       setErrorLines(lines.slice(1));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -216,6 +234,7 @@ function GroupEditor({
 
   async function activate() {
     if (!selectedGroup) return;
+    if (dirty && !(await save())) return;
     setBusy(true);
     setError("");
     setErrorLines([]);
@@ -316,10 +335,23 @@ function GroupEditor({
           <span className={catalogLabelClass}>Name</span>
           <Input
             value={name}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => setCustomName(e.target.value)}
             className={inputClass}
-            placeholder="Name this group"
+            placeholder={generatedName}
           />
+          <span className="text-xs text-(--brand-text-muted)">
+            {storedName ? (
+              <button
+                type="button"
+                className="underline"
+                onClick={() => setCustomName(null)}
+              >
+                Use generated name
+              </button>
+            ) : (
+              "Generated from the selected ranges. Type to use a custom name."
+            )}
+          </span>
         </label>
         <label className="grid gap-1.5">
           <span className={catalogLabelClass}>Group selling price (₹)</span>
@@ -355,7 +387,7 @@ function GroupEditor({
                     <input
                       type="checkbox"
                       checked={checked}
-                      disabled={Boolean(taken)}
+                      disabled={Boolean(taken) || (!card.isActive && !checked)}
                       onChange={() => toggleCard(card.key)}
                       className="size-4 accent-(--brand-primary)"
                     />
@@ -366,6 +398,7 @@ function GroupEditor({
                     sell {formatMoney(card.sellingPrice)} · buy{" "}
                     {formatMoney(card.purchasePrice)}
                     {!card.isActive ? " · inactive" : ""}
+                    {card.statusMixed ? " · mixed status (active SKUs only)" : ""}
                     {card.priceMismatch ? " · price mismatch" : ""}
                     {taken ? ` · in ${taken}` : ""}
                   </span>
@@ -590,7 +623,7 @@ export function ProductSkuGroupSection({
         if (!variant) continue;
         map.set(
           rangeCardKey(variant.powerRangeId, variant.axisId),
-          group.name || group.id
+          group.label || group.id
         );
       }
     }
@@ -655,7 +688,7 @@ export function ProductSkuGroupSection({
                   onClick={() => setSelectedId(group.id)}
                 >
                   <span className="font-semibold">
-                    {group.name || "Untitled group"}
+                    {group.label || "Untitled group"}
                   </span>
                   <Badge variant={group.isActive ? "default" : "secondary"}>
                     {group.isActive ? "Active" : "Inactive"}

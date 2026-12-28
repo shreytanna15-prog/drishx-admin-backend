@@ -103,33 +103,13 @@ function VariantEditForm({
       selling.value !== cardSelling || Boolean(card?.priceMismatch);
     const activeChanged =
       isActive !== cardActive || Boolean(card?.statusMixed);
-    const lockSensitive = sellingChanged || activeChanged;
-
-    if (purchaseChanged && lockSensitive) {
-      const purchaseResult = await mutate({
-        id: variant.id,
-        payload: { purchasePrice: purchase.value },
-      });
-      if (!purchaseResult) return;
-
-      const rest: { sellingPrice?: number; isActive?: boolean } = {};
-      if (sellingChanged) rest.sellingPrice = selling.value;
-      if (activeChanged) rest.isActive = isActive;
-      const restResult = await mutate({ id: variant.id, payload: rest });
-      if (!restResult) {
-        await onSaved();
-        return;
-      }
-      await finishSuccess();
-      return;
-    }
-
     const payload: {
-      purchasePrice: number;
+      purchasePrice?: number;
       sellingPrice?: number;
       isActive?: boolean;
-    } = { purchasePrice: purchase.value };
+    } = {};
 
+    if (purchaseChanged) payload.purchasePrice = purchase.value;
     if (sellingChanged) payload.sellingPrice = selling.value;
     if (activeChanged) payload.isActive = isActive;
 

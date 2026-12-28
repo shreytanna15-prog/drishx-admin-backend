@@ -3,8 +3,7 @@ import { getSessionOrUnauthorized } from "../../../../../../lib/session-auth";
 import {
   deleteProductSkuGroup,
   getProductSkuGroup,
-  upsertProductSkuGroup,
-} from "../../../../../../lib/catalog/product-sku-group-crud";
+  upsertProductSkuGroup, skuGroupActor } from "../../../../../../lib/catalog/product-sku-group-crud";
 import { ProductSkuGroupError } from "../../../../../../lib/catalog/product-sku-group-errors";
 
 function requireAdmin(req: NextRequest) {
@@ -68,6 +67,7 @@ export async function PUT(req: NextRequest, ctx: Ctx) {
           ? String(body.primaryVariantId).trim()
           : null,
       memberVariantIds,
+      actor: skuGroupActor(auth.session.userId, req),
     });
     return NextResponse.json({ group });
   } catch (error) {
@@ -82,7 +82,7 @@ export async function DELETE(req: NextRequest, ctx: Ctx) {
 
   try {
     const { id } = await ctx.params;
-    const result = await deleteProductSkuGroup(id);
+    const result = await deleteProductSkuGroup(id, skuGroupActor(auth.session.userId, req));
     return NextResponse.json(result);
   } catch (error) {
     return errorResponse(error, "DELETE sku-group");

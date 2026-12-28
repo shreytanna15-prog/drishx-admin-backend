@@ -412,9 +412,23 @@ export async function POST(
         });
         if (!originalOrder) continue;
 
+        const originalLine =
+          originalOrder.lineType === "WHOLESALE" && item.lensProductPowerId
+            ? await tx.wholesaleOrderLineItem.findFirst({
+                where: {
+                  orderId: originalOrder.id,
+                  lensProductPowerId: item.lensProductPowerId,
+                },
+                select: { productSkuGroupId: true, productSkuGroupLabel: true },
+              })
+            : null;
+        const groupSnapshot = originalLine ?? originalOrder;
+
         const createdOrder = await tx.order.create({
           data: {
             orderNumber: null,
+            productSkuGroupId: groupSnapshot.productSkuGroupId,
+            productSkuGroupLabel: groupSnapshot.productSkuGroupLabel,
             checkoutBatchId: replacementBatchId,
             userId: request.customerId,
             assignedToId: assignedEmployeeId,

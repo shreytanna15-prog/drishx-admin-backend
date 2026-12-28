@@ -5,7 +5,7 @@ import { computeInvoicePricingFromOrder } from "./invoice-order-pricing";
 import { getCompanyFinanceSettings, resolveProductTax } from "./company-settings";
 import { resolvePlaceOfSupply } from "./place-of-supply";
 import { roundMoney } from "./tax-calc";
-import { resolveOrderSkuGroupSnapshot } from "@/app/lib/catalog/product-sku-group-order-snapshot";
+import { resolveOrderSkuGroupSnapshots } from "@/app/lib/catalog/product-sku-group-order-snapshot";
 
 const FAMILY_TYPE: Record<string, string> = { SV: "single-vision", KT: "kryptok", V2: "progressive" };
 
@@ -37,6 +37,7 @@ export async function quoteAdminCatalogCart(input: {
     customerBillingGstState: customer.billingGstState,
     customerGstRegistrationState: customer.gstRegistrationState,
   });
+  const groups = await resolveOrderSkuGroupSnapshots(input.lines.map((line) => line.powerId));
   const items = await Promise.all(input.lines.map(async (line) => {
     const leaf = await prisma.lensProductPower.findUnique({
       where: { id: line.powerId },
@@ -49,7 +50,7 @@ export async function quoteAdminCatalogCart(input: {
     if (!FAMILY_TYPE[variant.product.family.code]) {
       throw new NegotiatedPriceError("Unsupported catalog family.", "FAMILY_UNSUPPORTED", 400);
     }
-    const group = await resolveOrderSkuGroupSnapshot(leaf.id);
+    const group = groups.get(leaf.id) ?? null;
     const listPairPrice = group?.listPairPrice ?? Number(variant.sellingPrice);
     if (!(listPairPrice > 0)) {
       throw new NegotiatedPriceError("Catalog list price is invalid. Refresh and retry.", "PRICE_CHANGED", 409);
@@ -72,6 +73,8 @@ export async function quoteAdminCatalogCart(input: {
     });
     return {
       powerId: leaf.id,
+      productSkuGroupId: group?.productSkuGroupId ?? null,
+      productSkuGroupLabel: group?.groupLabel ?? null,
       listPairPrice: pricing.listPairPrice,
       pairUnitPrice: pricing.pairUnitPrice,
       pieceQuantity: line.quantity,

@@ -3,6 +3,11 @@ import { prisma } from "@/app/lib/prisma";
 import { getCatalogReservedForPowers } from "@/app/lib/catalog/catalog-stock-position";
 import { paginateAvailable } from "./shop-stock-pagination";
 import { powerShapeWhere, type PowerShape } from "./power-shape";
+import { parseRangeCardKey } from "./catalog-range-card";
+import {
+  findSkuGroupIdsByLabel,
+  loadSkuGroupIdentityByVariant,
+} from "./product-sku-group-identity";
 
 export { paginateAvailable } from "./shop-stock-pagination";
 
@@ -104,6 +109,8 @@ export type ShopPowerItem = {
   createdAt: string;
   variantId: string;
   name: string;
+  variantName: string;
+  skuGroupId: string | null;
   family: string;
   familyCode: string;
   base: string;
@@ -121,14 +128,21 @@ export type ShopPowerItem = {
 export async function serializeShopPowerRows(
   rows: ShopPowerRow[]
 ): Promise<ShopPowerItem[]> {
-  const reserved = await getCatalogReservedForPowers(rows.map((row) => row.id));
+  const [reserved, groups] = await Promise.all([
+    getCatalogReservedForPowers(rows.map((row) => row.id)),
+    loadSkuGroupIdentityByVariant(rows.map((row) => row.lensProductVariant.id)),
+  ]);
   return rows
-    .map((row) => ({
+    .map((row) => {
+      const group = groups.get(row.lensProductVariant.id);
+      return {
       id: row.id,
       productId: row.lensProductVariant.product.id,
       createdAt: row.createdAt.toISOString(),
       variantId: row.lensProductVariant.id,
-      name: row.lensProductVariant.name,
+      name: group?.label ?? row.lensProductVariant.name,
+      variantName: row.lensProductVariant.name,
+      skuGroupId: group?.id ?? null,
       family: row.lensProductVariant.product.family.name,
       familyCode: row.lensProductVariant.product.family.code,
       base: row.lensProductVariant.product.base.name,
@@ -141,18 +155,21 @@ export async function serializeShopPowerRows(
           ? Number(row.lensProductVariant.addition.value)
           : null,
       eye: row.lensProductVariant.eye,
-      price: Number(row.lensProductVariant.sellingPrice),
+      price: group?.sellingPrice ?? Number(row.lensProductVariant.sellingPrice),
       available: Math.max(
         0,
         row.quantity - row.blockedQty - (reserved.get(row.id) ?? 0)
       ),
-    }))
+      };
+    })
     .filter((row) => row.available > 0);
 }
 
 export async function listShopCatalogPowers(params: {
   q?: string;
   productId?: string;
+  skuGroupId?: string;
+  rangeKey?: string;
   family?: "SV" | "KT" | "V2";
   coating?: string;
   powerShape?: PowerShape;
@@ -167,6 +184,14 @@ export async function listShopCatalogPowers(params: {
   const q = params.q?.trim().slice(0, 100);
   const productId = params.productId?.trim() ?? "";
   const qFilters = q ? buildVariantSearchFilters(q) : undefined;
+  if (q && qFilters) {
+    const groupIds = await findSkuGroupIdsByLabel(q);
+    if (groupIds.length > 0) {
+      qFilters.push({ skuGroupMember: { groupId: { in: groupIds } } });
+    }
+  }
+  const skuGroupId = params.skuGroupId?.trim();
+  const range = params.rangeKey?.trim() ? parseRangeCardKey(params.rangeKey.trim()) : null;
   const powerPair = q?.match(/^([+-]?\d+(?:\.\d+)?)\s*\/\s*([+-]?\d+(?:\.\d+)?)$/);
   const singlePower = !powerPair && q && /^[+-]?\d+(?:\.\d+)?$/.test(q) ? Number(q) : null;
   const powerFilters: Prisma.LensProductPowerWhereInput[] = powerPair
@@ -188,6 +213,10 @@ export async function listShopCatalogPowers(params: {
     quantity: { gt: 0 },
     lensProductVariant: {
       isActive: true,
+      ...(skuGroupId
+        ? { skuGroupMember: { groupId: skuGroupId, group: { isActive: true } } }
+        : {}),
+      ...(range ? { powerRangeId: range.powerRangeId, axisId: range.axisId } : {}),
       product: {
         isActive: true,
         family: { code: params.family ?? { in: ["SV", "KT", "V2"] } },

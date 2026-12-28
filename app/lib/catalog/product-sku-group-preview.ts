@@ -115,14 +115,41 @@ export async function previewProductSkuGroup(
   }
 
   const byId = new Map(variants.map((v) => [v.id, v]));
-  const ordered = ids.map((id) => byId.get(id)!);
-  const seenCards = new Set<string>();
-  const rangeOrdered = ordered.filter((v) => {
-    const key = rangeCardKey(v.powerRangeId, v.axisId);
-    if (seenCards.has(key)) return false;
-    seenCards.add(key);
-    return true;
+  const cardKeys = [
+    ...new Set(ids.map((id) => {
+      const v = byId.get(id)!;
+      return rangeCardKey(v.powerRangeId, v.axisId);
+    })),
+  ];
+  const activeSiblings = await prisma.lensProductVariant.findMany({
+    where: {
+      productId,
+      isActive: true,
+      powerRangeId: { in: [...new Set(variants.map((v) => v.powerRangeId))] },
+    },
+    orderBy: { skuCode: "asc" },
   });
+  const firstActive = new Map<string, (typeof activeSiblings)[number]>();
+  for (const v of activeSiblings) {
+    const key = rangeCardKey(v.powerRangeId, v.axisId);
+    if (!firstActive.has(key)) firstActive.set(key, v);
+  }
+  const rangeOrdered = cardKeys.flatMap((key) => {
+    const v = firstActive.get(key);
+    return v ? [v] : [];
+  });
+  if (rangeOrdered.length === 0) {
+    return {
+      sphValues: [],
+      cylValues: [],
+      legend: [],
+      cells: [],
+      axes: [],
+      allowedCylBySph: {},
+      allowedCylBySphByAxis: {},
+      collisions: [],
+    };
+  }
 
   const members: SkuGroupMemberBounds[] = rangeOrdered.map((v) => ({
     variantId: v.id,

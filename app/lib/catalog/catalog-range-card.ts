@@ -3,6 +3,7 @@
  * ADD / eye stay on child LensProductVariant rows and do not multiply list rows.
  */
 
+import { formatPowerRangeCompact } from "./catalog-power-select-options";
 import {
   buildLensProductName,
   buildLensProductSkuCode,
@@ -71,7 +72,19 @@ function moneyEq(a: number, b: number): boolean {
 }
 
 function representativeOf<T extends RangeCardVariantInput>(children: T[]): T {
-  return children.toSorted((a, b) => a.skuCode.localeCompare(b.skuCode))[0]!;
+  return children.toSorted(
+    (a, b) =>
+      Number(b.isActive) - Number(a.isActive) ||
+      a.skuCode.localeCompare(b.skuCode)
+  )[0]!;
+}
+
+export function parseRangeCardKey(
+  key: string
+): { powerRangeId: string; axisId: string | null } | null {
+  const [powerRangeId, axisId, extra] = key.split("|");
+  if (!powerRangeId || !axisId || extra !== undefined) return null;
+  return { powerRangeId, axisId: axisId === "none" ? null : axisId };
 }
 
 export function buildRangeCardDisplayName(
@@ -171,7 +184,12 @@ export function collapseVariantsToRangeCards<T extends RangeCardVariantInput>(
       axis: representative.axis,
       rangeLabel:
         representative.rangeLabel ??
-        `${representative.sphMin}/${representative.cylMin}`,
+        formatPowerRangeCompact(
+          representative.sphMin,
+          representative.sphMax,
+          representative.cylMin,
+          representative.cylMax
+        ),
       childVariantIds: children.map((child) => child.id),
       children,
       representative,

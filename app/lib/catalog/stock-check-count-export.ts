@@ -17,7 +17,9 @@ export async function exportStockCheckCountSheet(
   variantId: string,
   format: "xlsx" | "pdf"
 ): Promise<{ buffer: Buffer; fileName: string; contentType: string }> {
-  const data = await getPowerWiseVariantMatrix(productId, variantId);
+  const data = await getPowerWiseVariantMatrix(productId, variantId, undefined, {
+    followOpenSession: true,
+  });
   const product = await getLensProduct(productId);
   const productName = buildPowerWiseProductName([
     product.family.name,

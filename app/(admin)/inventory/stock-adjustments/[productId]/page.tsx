@@ -33,6 +33,8 @@ import {
 } from "@/app/lib/admin-stock";
 import {
   fetchPowerWiseVariants,
+  findSheetSession,
+  powerWiseAxisLabel,
   type PowerWiseVariantRow,
 } from "@/app/lib/admin-power-wise-stock";
 import {
@@ -57,11 +59,7 @@ function sheetFrozen(
   productId: string,
   row: PowerWiseVariantRow
 ) {
-  return sessions.find(
-    (s) =>
-      s.productId === productId &&
-      (s.seedVariantId === row.id || s.groupKey === row.groupKey)
-  );
+  return findSheetSession(sessions, productId, row);
 }
 
 export default function StockAdjustmentsVariantsPage() {
@@ -150,7 +148,8 @@ export default function StockAdjustmentsVariantsPage() {
 
   useEffect(() => {
     if (!importVariantId || !freezeSessionId) return;
-    const input = fileInputRefs.current[importVariantId];
+    const row = variants.find((v) => v.variantIds.includes(importVariantId));
+    const input = fileInputRefs.current[row?.id ?? importVariantId];
     if (input) {
       // Hint: focus the import for the deep-linked sheet
       input.scrollIntoView?.({ block: "center" });
@@ -329,10 +328,14 @@ export default function StockAdjustmentsVariantsPage() {
                 const frozen = sheetFrozen(activeSessions, productId, row);
                 const inCart = isInFreezeCart(productId, row.id);
                 const highlightImport =
-                  importVariantId === row.id && !!freezeSessionId;
+                  !!importVariantId &&
+                  row.variantIds.includes(importVariantId) &&
+                  !!freezeSessionId;
+                const openId = frozen?.seedVariantId ?? row.id;
                 return (
                   <TableRow
                     key={row.groupKey}
+                    data-testid={row.skuGroupId ? "stock-group-row" : undefined}
                     className={
                       highlightImport
                         ? "bg-(--brand-primary)/8"
@@ -354,7 +357,7 @@ export default function StockAdjustmentsVariantsPage() {
                         ) : null}
                       </div>
                     </TableCell>
-                    <TableCell>{row.axis ?? "—"}</TableCell>
+                    <TableCell>{powerWiseAxisLabel(row)}</TableCell>
                     <TableCell className="text-(--brand-text-muted)">
                       {formatAdditions(row.additions)}
                     </TableCell>
@@ -426,8 +429,8 @@ export default function StockAdjustmentsVariantsPage() {
                           <Link
                             href={
                               freezeSessionId
-                                ? `/inventory/stock-adjustments/${productId}/${row.id}?freezeSession=${freezeSessionId}`
-                                : `/inventory/stock-adjustments/${productId}/${row.id}`
+                                ? `/inventory/stock-adjustments/${productId}/${openId}?freezeSession=${freezeSessionId}`
+                                : `/inventory/stock-adjustments/${productId}/${openId}`
                             }
                           >
                             Open matrix

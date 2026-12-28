@@ -69,9 +69,8 @@ function lensLabel(order: {
 }): { description: string; productName: string | null; lensId: string | null } {
   const groupLabel = order.productSkuGroupLabel?.trim();
   if (groupLabel) {
-    const sku = order.lensProductPower?.lensProductVariant.skuCode?.trim();
     return {
-      description: sku ? `${groupLabel} [${sku}]` : groupLabel,
+      description: groupLabel,
       productName:
         order.lensProductPower?.lensProductVariant.product.base.name ??
         groupLabel.split(" · ")[0] ??
@@ -230,7 +229,7 @@ export async function createInvoiceFromOrder(
             add: w.add,
             eye: null,
           }),
-          description: label.description,
+          description: w.productSkuGroupLabel?.trim() || label.description,
         })),
         discountAmount: preTaxDiscount,
         gstRatePercent: tax.gstRatePercent,

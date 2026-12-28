@@ -26,6 +26,7 @@ import {
   cancelCatalogOrderStock,
   recordCatalogReservation,
 } from "./catalog/catalog-order-stock";
+import { resolveOrderSkuGroupSnapshot } from "./catalog/product-sku-group-order-snapshot";
 import {
   computeOrderReservedQuantity,
   getOrderLensId,
@@ -518,10 +519,17 @@ export async function acceptAlternateSuggestion(input: {
       },
     });
 
+    const skuGroupSnap =
+      isCatalogAccept && acceptPowerId
+        ? await resolveOrderSkuGroupSnapshot(acceptPowerId, tx)
+        : null;
+
     const updatedOrder = await tx.order.update({
       where: { id: order.id },
       data: {
         ...lensFields,
+        productSkuGroupId: skuGroupSnap?.productSkuGroupId ?? null,
+        productSkuGroupLabel: skuGroupSnap?.productSkuGroupLabel ?? null,
         ...(isCatalogAccept
           ? {
               lensProductPowerId: acceptPowerId,

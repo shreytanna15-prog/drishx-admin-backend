@@ -890,6 +890,9 @@ model WholesaleOrderLineItem {
   powerKey         String
   lensProductPowerId String?
   lensProductPower   LensProductPower? @relation(fields: [lensProductPowerId], references: [id], onDelete: Restrict)
+  /// Product SKU group snapshot at place (no FK).
+  productSkuGroupId    String?
+  productSkuGroupLabel String?
   quantity         Float
   reservedQuantity Float    @default(0)
   pickedQuantity   Float    @default(0)

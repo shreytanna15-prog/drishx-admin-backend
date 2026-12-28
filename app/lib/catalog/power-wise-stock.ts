@@ -31,9 +31,9 @@ import {
   countPowerWiseMatrixSheets,
   groupPowerWiseVariantsByMatrixSheet,
   isPowerWiseShortage,
-  powerWiseMatrixGroupKey,
+  isSkuGroupSheetKey,
   powerWiseProductMatchesQuery,
-  powerWiseSheetAxis,
+  resolveStockSheet,
   type PowerWiseMatrixCell,
   type PowerWiseMatrixGroupRow,
   type PowerWiseUngroupedVariant,
@@ -43,6 +43,8 @@ import {
   buildPowerWiseFourStateWorkbook,
 } from "@/app/lib/catalog/stock-matrix-workbook";
 import { buildCatalogMatrixPdf } from "@/app/lib/catalog/stock-matrix-pdf";
+import { isProductSkuGroupingEnabled } from "@/app/lib/catalog/product-sku-group-feature-flags";
+import { FROZEN_STOCK_CHECK_STATUSES } from "@/app/lib/catalog/catalog-stock-check-core";
 
 export {
   PowerWiseStockError,
@@ -97,6 +99,8 @@ export type PowerWiseVariantMatrix = {
   additions: number[];
   eyes: string[];
   variantCount: number;
+  skuGroupId: string | null;
+  skuGroupLabel: string | null;
   family: CatalogMatrixFamilyCaps & { code: string; name: string };
   variants: Array<{
     id: string;
@@ -108,6 +112,8 @@ export type PowerWiseVariantMatrix = {
     eye: string | null;
     addition: { value: number | null } | null;
     addMin: number | null;
+    skuGroupId: string | null;
+    skuGroupLabel: string | null;
   }>;
   leaves: Record<string, PowerWiseMatrixCell>;
   matrix: CatalogMatrixModel;
@@ -185,6 +191,9 @@ export async function listPowerWiseProducts(
             cylMin: true,
             cylMax: true,
             axis: true,
+            skuGroupMember: {
+              select: { group: { select: { id: true, isActive: true } } },
+            },
           },
         },
       },
@@ -213,6 +222,7 @@ export async function listPowerWiseProducts(
   const powerIds = rows.map((r) => r.id);
   const reservedMap = await getCatalogReservedForPowers(powerIds, client);
 
+  const groupingEnabled = isProductSkuGroupingEnabled();
   const cardMap = new Map<string, PowerWiseProductCard>();
   for (const p of products) {
     const indexValue = p.index?.value != null ? Number(p.index.value) : null;
@@ -253,6 +263,10 @@ export async function listPowerWiseProducts(
           cylMin: Number(v.cylMin),
           cylMax: Number(v.cylMax),
           axis: v.axis,
+          skuGroupId:
+            groupingEnabled && v.skuGroupMember?.group.isActive
+              ? v.skuGroupMember.group.id
+              : null,
         }))
       ),
       leafCount: 0,
@@ -399,7 +413,9 @@ export async function listPowerWiseVariants(
     bucket.totalBlocked += leaf.blocked;
   }
 
+  const productVariantById = new Map(product.variants.map((v) => [v.id, v]));
   const mapped: PowerWiseUngroupedVariant[] = variants.map((v) => {
+    const tagged = productVariantById.get(v.id);
     const sphMin = Number(v.sphMin);
     const sphMax = Number(v.sphMax);
     const cylMin = Number(v.cylMin);
@@ -418,6 +434,8 @@ export async function listPowerWiseVariants(
       eye: v.eye,
       addition: num(v.addition?.value),
       rangeLabel: formatPowerRangeCompact(sphMin, sphMax, cylMin, cylMax),
+      skuGroupId: tagged?.skuGroupId ?? null,
+      skuGroupLabel: tagged?.skuGroupLabel ?? null,
       ...totals,
     };
   });
@@ -451,7 +469,13 @@ export async function listPowerWiseVariants(
 export async function getPowerWiseVariantMatrix(
   productId: string,
   variantId: string,
-  client: DbClient = prisma
+  client: DbClient = prisma,
+  options: {
+    /** Reopen a stored sheet key (older range-level sessions and workbooks). */
+    groupKey?: string | null;
+    /** Follow an open range-level stock check on this sheet. */
+    followOpenSession?: boolean;
+  } = {}
 ): Promise<PowerWiseVariantMatrix> {
   let product;
   try {
@@ -472,13 +496,27 @@ export async function getPowerWiseVariantMatrix(
     );
   }
 
-  const groupKey = powerWiseMatrixGroupKey(seed);
-  const sheetAxis = powerWiseSheetAxis(seed);
-
-  // Same sheet as catalog matrix: all ADD/eye siblings for this range+axis.
-  const sheetVariants = product.variants.filter(
-    (v) => powerWiseMatrixGroupKey(v) === groupKey
-  );
+  let sheet = resolveStockSheet(product.variants, seed, options.groupKey);
+  if (options.followOpenSession && sheet.skuGroupId) {
+    const open = await client.catalogStockCheckSession.findFirst({
+      where: {
+        productId,
+        status: { in: [...FROZEN_STOCK_CHECK_STATUSES] },
+        seedVariantId: { in: sheet.variants.map((v) => v.id) },
+      },
+      orderBy: { startedAt: "desc" },
+      select: { groupKey: true, seedVariantId: true },
+    });
+    if (open?.groupKey && !isSkuGroupSheetKey(open.groupKey)) {
+      const legacySeed =
+        product.variants.find((v) => v.id === open.seedVariantId) ?? seed;
+      sheet = resolveStockSheet(product.variants, legacySeed, open.groupKey);
+    }
+  }
+  const { groupKey, variants: sheetVariants, axis: sheetAxis } = sheet;
+  const sheetSeed = sheetVariants.some((v) => v.id === seed.id)
+    ? seed
+    : sheetVariants[0]!;
 
   const sheetVariantIds = sheetVariants.map((v) => v.id);
   const powerRows = await client.lensProductPower.findMany({
@@ -520,6 +558,8 @@ export async function getPowerWiseVariantMatrix(
     eye: v.eye,
     addition: v.addition,
     addMin: v.addMin,
+    skuGroupId: sheet.skuGroupId,
+    skuGroupLabel: sheet.skuGroupLabel,
   }));
 
   const matrix = buildCatalogMatrix(
@@ -555,21 +595,24 @@ export async function getPowerWiseVariantMatrix(
   ].toSorted((a, b) => a.localeCompare(b));
 
   const titleParts = [
-    seed.rangeLabel,
+    sheetSeed.rangeLabel,
     sheetAxis != null ? `Axis ${sheetAxis}` : null,
   ].filter(Boolean);
 
   return {
     productId: product.id,
-    variantId: seed.id,
+    variantId: sheetSeed.id,
     groupKey,
-    skuCode: seed.skuCode,
-    name: titleParts.join(" · ") || seed.name,
-    rangeLabel: seed.rangeLabel,
+    skuCode: sheetSeed.skuCode,
+    name:
+      sheet.skuGroupLabel || titleParts.join(" · ") || sheetSeed.name,
+    rangeLabel: sheet.skuGroupLabel || sheetSeed.rangeLabel,
     axis: sheetAxis,
     additions,
     eyes,
     variantCount: sheetVariants.length,
+    skuGroupId: sheet.skuGroupId,
+    skuGroupLabel: sheet.skuGroupLabel,
     family,
     variants: variantInputs,
     leaves,
@@ -650,7 +693,9 @@ export async function exportStockAdjustmentVariantMatrix(
   variantId: string,
   format: "xlsx" | "pdf"
 ): Promise<{ buffer: Buffer; fileName: string; contentType: string }> {
-  const data = await getPowerWiseVariantMatrix(productId, variantId);
+  const data = await getPowerWiseVariantMatrix(productId, variantId, prisma, {
+    followOpenSession: true,
+  });
   let product;
   try {
     product = await getLensProduct(productId);

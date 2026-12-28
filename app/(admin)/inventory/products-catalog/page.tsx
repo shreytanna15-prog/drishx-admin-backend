@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import {
   ChevronDown,
@@ -27,20 +27,15 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { AdminApiError } from "@/app/lib/admin-api";
-import {
-  fetchLensAttributes,
-  fetchLensProducts,
-  type LensAttribute,
-  type LensProduct,
-  type LensProductVariant,
-} from "@/app/lib/admin-lens-catalog";
+import type { LensProduct, LensProductVariant } from "@/app/lib/admin-lens-catalog";
 import { formatPowerRangeSpan } from "@/app/lib/catalog/catalog-power-select-options";
+import { serializedVariantToRangeInput } from "@/app/lib/catalog/catalog-range-card";
+import { collapseToSellProducts } from "@/app/lib/catalog/catalog-sell-product";
+import { useGetLensAttributes } from "@/app/lib/modules/lens-catalog/query/use-get-lens-attributes";
 import {
-  collapseVariantsToRangeCards,
-  serializedVariantToRangeInput,
-} from "@/app/lib/catalog/catalog-range-card";
-import { buildLensProductFlatGroupName } from "@/app/lib/catalog/lens-product-sku";
+  useGetCatalogParents,
+  useGetCatalogSellRows,
+} from "@/app/lib/modules/lens-catalog/query/use-get-catalog-list";
 import {
   Tooltip,
   TooltipContent,
@@ -51,7 +46,6 @@ import { cn } from "@/lib/utils";
 type CatalogListView = "flat" | "grid";
 
 const FLAT_GROUP_SIZE = 10;
-const FLAT_FETCH_LIMIT = 500;
 const GRID_PAGE_SIZE = 12;
 
 const labelClass =
@@ -61,91 +55,11 @@ const inputClass =
 const errorBannerClass =
   "rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200";
 
-function errorMessage(err: unknown, fallback: string) {
-  return err instanceof AdminApiError ? err.message : fallback;
-}
-
-function isVariant(
-  row: LensProduct | LensProductVariant
-): row is LensProductVariant {
-  return "skuCode" in row && "productId" in row;
-}
-
-function isProduct(row: LensProduct | LensProductVariant): row is LensProduct {
-  return "variantCount" in row && "variants" in row && !("skuCode" in row);
-}
-
-type AxisSubgroup = {
-  key: string;
-  axis: number | null;
-  label: string;
-  representativeId: string;
-  displaySku: string;
-  childCount: number;
-  purchasePrice: number;
-  sellingPrice: number;
-  isActive: boolean;
-  priceMismatch: boolean;
-};
-
-/** Flat: within a name group, one row per axis (range × axis). */
-function axisSubgroupsFromVariants(
-  variants: LensProductVariant[]
-): AxisSubgroup[] {
-  return collapseVariantsToRangeCards(
-    variants.map(serializedVariantToRangeInput)
-  )
-    .map((card) => ({
-      key: card.key,
-      axis: card.axis,
-      label: card.axis == null ? "No axis" : `Axis ${card.axis}°`,
-      representativeId: card.representative.id,
-      displaySku: card.displaySku,
-      childCount: card.childVariantIds.length,
-      purchasePrice: card.purchasePrice,
-      sellingPrice: card.sellingPrice,
-      isActive: card.isActive,
-      priceMismatch: card.priceMismatch,
-    }))
-    .toSorted((a, b) => {
-      if (a.axis == null && b.axis == null) return 0;
-      if (a.axis == null) return 1;
-      if (b.axis == null) return -1;
-      return b.axis - a.axis;
-    });
-}
-
-function flatNameParts(v: LensProductVariant) {
-  const p = v.product;
-  return {
-    familyCode: p.family.code,
-    baseCode: p.base.code,
-    materialCode: p.material?.code ?? null,
-    indexCode: p.index?.code ?? null,
-    coatingLabel: p.coating?.name?.trim() || p.coating?.code || null,
-    colorLabel: p.color?.name?.trim() || p.color?.code || null,
-    sphMin: v.sphMin,
-    sphMax: v.sphMax,
-    cylMin: v.cylMin,
-    cylMax: v.cylMax,
-  };
-}
-
-/** Parent: attrs + compact power (material/coating/color when set). No axis, no span. */
-function flatParentLabel(v: LensProductVariant): string {
-  return buildLensProductFlatGroupName(flatNameParts(v));
-}
-
 /** Catalog list only: SPH/CYL min–max span under compact name (+ tooltip). */
 function flatPowerBoundsLabel(
   v: Pick<LensProductVariant, "sphMin" | "sphMax" | "cylMin" | "cylMax">
 ): string {
   return `${formatPowerRangeSpan(v.sphMin, v.sphMax)} / ${formatPowerRangeSpan(v.cylMin, v.cylMax)}`;
-}
-
-/** Same parent product + same power range → one Flat parent group. */
-function flatParentGroupKey(v: LensProductVariant): string {
-  return `${v.productId}::${v.powerRangeId}`;
 }
 
 function attrChipsFromProduct(p: LensProduct): string[] {
@@ -161,24 +75,28 @@ function attrChipsFromProduct(p: LensProduct): string[] {
   ].flatMap((x) => (x ? [x] : []));
 }
 
-/** Unique range × axis cards on a parent. */
-function uniqueRangesFromParent(p: LensProduct): Array<{
+/** Active groups plus ungrouped range × axis cards on a parent. */
+function sellProductsFromParent(p: LensProduct): Array<{
   key: string;
   label: string;
   boundsLabel: string;
 }> {
-  return collapseVariantsToRangeCards(
-    p.variants.map(serializedVariantToRangeInput)
-  ).map((card) => {
-    const sample = p.variants.find((v) => v.id === card.representative.id)!;
-    const axisLabel =
-      card.axis == null ? null : `${card.axis}°`;
+  return collapseToSellProducts(
+    p.variants.map(serializedVariantToRangeInput),
+    p.skuGroups ?? []
+  ).map((item) => {
+    if (item.kind === "group") {
+      return {
+        key: item.key,
+        label: item.label,
+        boundsLabel: `Group · ${item.cards.length} ranges · ₹${item.sellingPrice.toFixed(2)}`,
+      };
+    }
+    const card = item.card;
     return {
       key: card.key,
-      label: axisLabel
-        ? `${card.rangeLabel} · ${axisLabel}`
-        : card.rangeLabel,
-      boundsLabel: flatPowerBoundsLabel(sample),
+      label: card.axis == null ? card.rangeLabel : `${card.rangeLabel} · ${card.axis}°`,
+      boundsLabel: flatPowerBoundsLabel(card.representative),
     };
   });
 }
@@ -194,132 +112,47 @@ export default function ProductsCatalogPage() {
   const [activeFilter, setActiveFilter] = useState<"all" | "true" | "false">(
     "all"
   );
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [families, setFamilies] = useState<LensAttribute[]>([]);
-  const [bases, setBases] = useState<LensAttribute[]>([]);
-  const [materials, setMaterials] = useState<LensAttribute[]>([]);
-  const [coatings, setCoatings] = useState<LensAttribute[]>([]);
-  /** Flat only: name groups → axis → SKUs */
   const [expandedNameGroups, setExpandedNameGroups] = useState<Set<string>>(
     () => new Set()
   );
   const [page, setPage] = useState(1);
-  const [flatVariants, setFlatVariants] = useState<LensProductVariant[]>([]);
-  /** Grid: one card per catalog parent */
-  const [parents, setParents] = useState<LensProduct[]>([]);
-  const [gridTotal, setGridTotal] = useState(0);
 
-  useEffect(() => {
-    void (async () => {
-      try {
-        const [f, b, m, c] = await Promise.all([
-          fetchLensAttributes("family", { activeOnly: true }),
-          fetchLensAttributes("base", { activeOnly: true }),
-          fetchLensAttributes("material", { activeOnly: true }),
-          fetchLensAttributes("coating", { activeOnly: true }),
-        ]);
-        setFamilies(f.items);
-        setBases(b.items);
-        setMaterials(m.items);
-        setCoatings(c.items);
-      } catch {
-        // filters optional
-      }
-    })();
-  }, []);
+  const families = useGetLensAttributes({ type: "family", activeOnly: true }).data?.items ?? [];
+  const bases = useGetLensAttributes({ type: "base", activeOnly: true }).data?.items ?? [];
+  const materials = useGetLensAttributes({ type: "material", activeOnly: true }).data?.items ?? [];
+  const coatings = useGetLensAttributes({ type: "coating", activeOnly: true }).data?.items ?? [];
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError("");
-    const common = {
-      q: q || undefined,
-      familyId: familyId || undefined,
-      baseId: baseId || undefined,
-      materialId: materialId || undefined,
-      coatingId: coatingId || undefined,
-      isActive: activeFilter === "all" ? null : activeFilter === "true",
-    };
-    try {
-      if (listView === "grid") {
-        const res = await fetchLensProducts({
-          ...common,
-          view: "grouped",
-          page,
-          limit: GRID_PAGE_SIZE,
-        });
-        setParents(res.items.filter(isProduct));
-        setGridTotal(res.total ?? res.items.length);
-        setFlatVariants([]);
-      } else {
-        const res = await fetchLensProducts({
-          ...common,
-          view: "flat",
-          page: 1,
-          limit: FLAT_FETCH_LIMIT,
-        });
-        setFlatVariants(res.items.filter(isVariant));
-        setParents([]);
-        setGridTotal(0);
-      }
-    } catch (err) {
-      setError(errorMessage(err, "Failed to load products."));
-      setFlatVariants([]);
-      setParents([]);
-      setGridTotal(0);
-    } finally {
-      setLoading(false);
-    }
-  }, [q, familyId, baseId, materialId, coatingId, activeFilter, listView, page]);
-
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch list on filter/view change
-    void load();
-  }, [load]);
-
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- reset expand on filter change
-    setExpandedNameGroups(new Set());
-  }, [listView, q, familyId, baseId, materialId, coatingId, activeFilter]);
+  const filters = {
+    q: q || undefined,
+    familyId: familyId || undefined,
+    baseId: baseId || undefined,
+    materialId: materialId || undefined,
+    coatingId: coatingId || undefined,
+    isActive: activeFilter === "all" ? null : activeFilter === "true",
+    page,
+  };
+  const sellQuery = useGetCatalogSellRows(
+    { ...filters, limit: FLAT_GROUP_SIZE },
+    { enabled: listView === "flat" }
+  );
+  const gridQuery = useGetCatalogParents(
+    { ...filters, limit: GRID_PAGE_SIZE },
+    { enabled: listView === "grid" }
+  );
+  const active = listView === "flat" ? sellQuery : gridQuery;
+  const error = active.error?.message ?? "";
+  const loading = active.loading || (!active.data && !error);
+  const pageGroups = sellQuery.error ? [] : sellQuery.data?.items ?? [];
+  const parents = gridQuery.error ? [] : gridQuery.data?.items ?? [];
+  const totalFlatGroups = sellQuery.data?.total ?? pageGroups.length;
+  const gridTotal = gridQuery.data?.total ?? parents.length;
 
   function applySearch() {
     setPage(1);
     setQ(qDraft.trim());
   }
 
-  /**
-   * Flat: parent = product name + power (e.g. KT HC +2.00/+2.00),
-   * then axis subgroups, then SKUs.
-   */
-  const parentGroups = useMemo(() => {
-    const map = new Map<string, LensProductVariant[]>();
-    for (const v of flatVariants) {
-      const key = flatParentGroupKey(v);
-      const list = map.get(key);
-      if (list) list.push(v);
-      else map.set(key, [v]);
-    }
-    return Array.from(map.entries())
-      .map(([groupKey, variants]) => {
-        const sample = variants[0]!;
-        return {
-          groupKey,
-          label: flatParentLabel(sample),
-          boundsLabel: flatPowerBoundsLabel(sample),
-          attributeSummary: sample.product.attributeSummary ?? "",
-          rangeLabel: sample.rangeLabel,
-          variants,
-          axes: axisSubgroupsFromVariants(variants),
-        };
-      })
-      .toSorted((a, b) => a.label.localeCompare(b.label));
-  }, [flatVariants]);
-
-  const totalFlatGroups = parentGroups.length;
   const flatGroupPages = Math.max(1, Math.ceil(totalFlatGroups / FLAT_GROUP_SIZE));
-  const flatStart = (page - 1) * FLAT_GROUP_SIZE;
-  const pageGroups = parentGroups.slice(flatStart, flatStart + FLAT_GROUP_SIZE);
-
   const gridPages = Math.max(1, Math.ceil(gridTotal / GRID_PAGE_SIZE));
 
   type FlatRow =
@@ -334,6 +167,18 @@ export default function ProductsCatalogPage() {
         anyActive: boolean;
         attributeSummary: string;
         rangeLabel: string;
+      }
+    | {
+        kind: "skuGroup";
+        groupKey: string;
+        groupId: string;
+        label: string;
+        boundsLabel: string;
+        rangeCount: number;
+        sellingPrice: number;
+        attributeSummary: string;
+        rangeLabel: string;
+        isActive: boolean;
       }
     | {
         kind: "axis";
@@ -352,33 +197,46 @@ export default function ProductsCatalogPage() {
 
   const flatRows: FlatRow[] = [];
   for (const g of pageGroups) {
-    const allActive = g.variants.every((v) => v.isActive);
-    const anyActive = g.variants.some((v) => v.isActive);
+    if (g.kind === "group" && g.groupId) {
+      flatRows.push({
+        kind: "skuGroup",
+        groupKey: g.key,
+        groupId: g.groupId,
+        label: g.label,
+        boundsLabel: flatPowerBoundsLabel(g),
+        rangeCount: g.cards.length,
+        sellingPrice: g.sellingPrice ?? 0,
+        attributeSummary: g.attributeSummary,
+        rangeLabel: g.rangeLabel,
+        isActive: g.isActive,
+      });
+      continue;
+    }
     flatRows.push({
       kind: "group",
-      groupKey: g.groupKey,
+      groupKey: g.key,
       label: g.label,
-      boundsLabel: g.boundsLabel,
-      rangeCount: g.axes.length,
-      axisCount: g.axes.length,
-      allActive,
-      anyActive,
+      boundsLabel: flatPowerBoundsLabel(g),
+      rangeCount: g.cards.length,
+      axisCount: g.cards.length,
+      allActive: g.isActive && !g.statusMixed,
+      anyActive: g.isActive,
       attributeSummary: g.attributeSummary,
       rangeLabel: g.rangeLabel,
     });
-    if (!expandedNameGroups.has(g.groupKey)) continue;
-    for (const ax of g.axes) {
+    if (!expandedNameGroups.has(g.key)) continue;
+    for (const ax of g.cards) {
       flatRows.push({
         kind: "axis",
-        groupKey: g.groupKey,
+        groupKey: g.key,
         axisKey: ax.key,
-        label: ax.label,
+        label: ax.axis == null ? "No axis" : `Axis ${ax.axis}°`,
         representativeId: ax.representativeId,
         displaySku: ax.displaySku,
         childCount: ax.childCount,
         purchasePrice: ax.purchasePrice,
         sellingPrice: ax.sellingPrice,
-        rangeSummary: g.rangeLabel || "—",
+        rangeSummary: ax.rangeLabel || "—",
         isActive: ax.isActive,
         priceMismatch: ax.priceMismatch,
       });
@@ -386,7 +244,7 @@ export default function ProductsCatalogPage() {
   }
 
   const empty =
-    listView === "flat" ? flatVariants.length === 0 : parents.length === 0;
+    listView === "flat" ? pageGroups.length === 0 : parents.length === 0;
   const showPager =
     listView === "flat" ? totalFlatGroups > 0 : gridTotal > 0;
   const pageLabel =
@@ -422,6 +280,7 @@ export default function ProductsCatalogPage() {
                   variant="outline"
                   className="size-10 shrink-0 rounded-xl"
                   onClick={applySearch}
+                  aria-label="Search catalog"
                 >
                   <Search className="size-4" />
                 </Button>
@@ -581,6 +440,7 @@ export default function ProductsCatalogPage() {
             </Button>
           </div>
         ) : listView === "flat" ? (
+          <div className={cn(active.refreshing && "opacity-60")}>
           <AdminTable>
             <Table>
               <TableHeader>
@@ -595,6 +455,47 @@ export default function ProductsCatalogPage() {
               </TableHeader>
               <TableBody>
                 {flatRows.map((row) => {
+                  if (row.kind === "skuGroup") {
+                    return (
+                      <TableRow key={row.groupKey} data-testid="catalog-group-row">
+                        <TableCell className="w-10 pr-0" />
+                        <TableCell>
+                          <Link
+                            href={`/inventory/products-catalog/groups/${row.groupId}`}
+                            className="font-semibold text-(--brand-text) hover:underline"
+                          >
+                            {row.label}
+                          </Link>
+                          <div className="text-[11px] text-(--brand-text-muted)">
+                            {row.boundsLabel}
+                          </div>
+                          <div className="mt-1 text-[11px] text-(--brand-text-muted)">
+                            Group of {row.rangeCount} ranges · ₹
+                            {row.sellingPrice.toFixed(2)}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-(--brand-text-muted)">
+                          Group
+                        </TableCell>
+                        <TableCell className="max-w-55 truncate text-sm text-(--brand-text-muted)">
+                          {row.attributeSummary || "—"}
+                        </TableCell>
+                        <TableCell>{row.rangeLabel}</TableCell>
+                        <TableCell>
+                          <Badge
+                            variant="outline"
+                            className={
+                              row.isActive
+                                ? "border-emerald-500/40 text-emerald-700"
+                                : "border-zinc-400/40 text-zinc-500"
+                            }
+                          >
+                            {row.isActive ? "Active" : "Inactive"}
+                          </Badge>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  }
                   if (row.kind === "group") {
                     const open = expandedNameGroups.has(row.groupKey);
                     return (
@@ -720,11 +621,12 @@ export default function ProductsCatalogPage() {
               </TableBody>
             </Table>
           </AdminTable>
+          </div>
         ) : (
           <div className="flex flex-col gap-3">
             {parents.map((p) => {
               const chips = attrChipsFromProduct(p);
-              const ranges = uniqueRangesFromParent(p);
+              const ranges = sellProductsFromParent(p);
               return (
                 <Link
                   key={p.id}
@@ -752,8 +654,9 @@ export default function ProductsCatalogPage() {
                           {p.isActive ? "Active" : "Inactive"}
                         </Badge>
                         <span className="text-sm font-bold text-(--brand-text-muted)">
-                          {p.rangeCount ?? ranges.length} range
-                          {(p.rangeCount ?? ranges.length) === 1 ? "" : "s"}
+                          {p.skuGroups?.length
+                            ? `${ranges.length} product${ranges.length === 1 ? "" : "s"}`
+                            : `${ranges.length} range${ranges.length === 1 ? "" : "s"}`}
                         </span>
                       </div>
                       <p className="mt-0.5 text-sm text-(--brand-text-muted)">
@@ -813,6 +716,7 @@ export default function ProductsCatalogPage() {
                 variant="outline"
                 className="h-9 rounded-xl"
                 disabled={!canPrev}
+                aria-label="Previous page"
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
               >
                 <ChevronLeft className="size-4" />
@@ -822,6 +726,7 @@ export default function ProductsCatalogPage() {
                 variant="outline"
                 className="h-9 rounded-xl"
                 disabled={!canNext}
+                aria-label="Next page"
                 onClick={() => setPage((p) => p + 1)}
               >
                 <ChevronRight className="size-4" />

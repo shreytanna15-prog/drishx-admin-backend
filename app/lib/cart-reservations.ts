@@ -569,8 +569,14 @@ export async function consumeCartReservation(userId: string, cartLineKey: string
   });
 }
 
-export function mapReservationToCartItem(row: CartReservation, lensOnHand = 0) {
+export function mapReservationToCartItem(
+  row: CartReservation,
+  lensOnHand = 0,
+  skuGroup?: { id: string; label: string; sellingPrice: number } | null
+) {
   return {
+    skuGroupId: skuGroup?.id ?? null,
+    skuGroupLabel: skuGroup?.label ?? null,
     id: row.lensProductPowerId ?? row.lensId ?? row.cartLineKey,
     cartLineId: row.cartLineKey,
     cartLineKey: row.cartLineKey,
@@ -580,14 +586,14 @@ export function mapReservationToCartItem(row: CartReservation, lensOnHand = 0) {
     cartQuantity: row.quantity,
     reservedQuantity: 0,
     isBackorder: false,
-    price: Number(row.unitPrice),
+    price: skuGroup?.sellingPrice ?? Number(row.unitPrice),
     sph: row.sph !== null ? Number(row.sph) : 0,
     cyl: row.cyl !== null ? Number(row.cyl) : null,
     add: row.add !== null ? Number(row.add) : null,
     axis: row.axis,
     eye: row.eye,
     brand: row.brand,
-    item: row.item,
+    item: skuGroup?.label ?? row.item,
     coating: row.coating,
     lensType: row.lensTypeLabel,
     quantity: lensOnHand,

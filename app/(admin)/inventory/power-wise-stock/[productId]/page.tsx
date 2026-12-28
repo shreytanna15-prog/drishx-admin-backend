@@ -20,6 +20,7 @@ import {
 import { AdminApiError } from "@/app/lib/admin-api";
 import {
   fetchPowerWiseVariants,
+  powerWiseAxisLabel,
   type PowerWiseVariantRow,
 } from "@/app/lib/admin-power-wise-stock";
 
@@ -152,7 +153,7 @@ export default function PowerWiseVariantsPage() {
             </TableHeader>
             <TableBody>
               {variants.map((row) => (
-                <TableRow key={row.groupKey}>
+                <TableRow key={row.groupKey} data-testid={row.skuGroupId ? "stock-group-row" : undefined}>
                   <TableCell className="font-medium">
                     <div className="flex items-center gap-2">
                       {row.rangeLabel}
@@ -163,7 +164,7 @@ export default function PowerWiseVariantsPage() {
                       ) : null}
                     </div>
                   </TableCell>
-                  <TableCell>{row.axis ?? "—"}</TableCell>
+                  <TableCell>{powerWiseAxisLabel(row)}</TableCell>
                   <TableCell className="text-(--brand-text-muted)">
                     {formatAdditions(row.additions)}
                   </TableCell>

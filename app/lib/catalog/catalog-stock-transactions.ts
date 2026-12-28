@@ -4,6 +4,10 @@
 
 import { Prisma, type StockMovementType } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
+import {
+  findSkuGroupIdsByLabel,
+  loadSkuGroupIdentityByVariant,
+} from "@/app/lib/catalog/product-sku-group-identity";
 
 const movementInclude = {
   lensProductPower: {
@@ -13,6 +17,7 @@ const movementInclude = {
       cyl: true,
       lensProductVariant: {
         select: {
+          id: true,
           skuCode: true,
           name: true,
           productId: true,
@@ -50,6 +55,8 @@ export type CatalogStockTransactionDto = {
   skuCode: string | null;
   productId: string | null;
   family: string | null;
+  skuGroupId: string | null;
+  skuGroupLabel: string | null;
   sph: number | null;
   cyl: number | null;
 };
@@ -89,6 +96,7 @@ export async function listCatalogStockTransactions(params: {
   }
   const q = params.q?.trim();
   if (q) {
+    const groupIds = await findSkuGroupIdsByLabel(q);
     where.OR = [
       { lensProductPowerId: { contains: q, mode: "insensitive" } },
       {
@@ -97,6 +105,9 @@ export async function listCatalogStockTransactions(params: {
             OR: [
               { skuCode: { contains: q, mode: "insensitive" } },
               { name: { contains: q, mode: "insensitive" } },
+              ...(groupIds.length > 0
+                ? [{ skuGroupMember: { groupId: { in: groupIds } } }]
+                : []),
             ],
           },
         },
@@ -132,9 +143,22 @@ export async function listCatalogStockTransactions(params: {
     }),
   ]);
 
+  const groups = await loadSkuGroupIdentityByVariant(
+    rows.flatMap((row) =>
+      row.lensProductPower ? [row.lensProductPower.lensProductVariant.id] : []
+    )
+  );
+
+  const groupOf = (row: (typeof rows)[number]) =>
+    row.lensProductPower
+      ? groups.get(row.lensProductPower.lensProductVariant.id)
+      : undefined;
+
   return {
     items: rows.map((row) => ({
       id: row.id,
+      skuGroupId: groupOf(row)?.id ?? null,
+      skuGroupLabel: groupOf(row)?.label ?? null,
       lensProductPowerId: row.lensProductPowerId,
       lensType: row.lensType,
       lensId: row.lensId,

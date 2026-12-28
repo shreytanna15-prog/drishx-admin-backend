@@ -46,6 +46,8 @@ export type CatalogMatrixVariantInput = {
   eye: string | null;
   /** ADD value from addition master; null if family/variant has none. */
   add: number | null;
+  skuGroupId?: string | null;
+  skuGroupLabel?: string | null;
 };
 
 export type CatalogMatrixFamilyCaps = {
@@ -103,6 +105,7 @@ export type CatalogMatrixSheet = {
   rows: CatalogMatrixRow[];
   /** cells[rowKey][dataColumnKey] — convenience mirror of row.cells. */
   cells: Record<string, Record<string, CatalogMatrixCell>>;
+  skuGroupId?: string;
 };
 
 export type CatalogMatrixModel = {
@@ -718,10 +721,15 @@ export function toCatalogMatrixVariants(
     eye: string | null;
     addition?: { value: number | null } | null;
     addMin?: number | null;
+    skuGroupId?: string | null;
+    skuGroupLabel?: string | null;
   }>
 ): CatalogMatrixVariantInput[] {
   return variants.map((v) => ({
     id: v.id,
+    ...(v.skuGroupId
+      ? { skuGroupId: v.skuGroupId, skuGroupLabel: v.skuGroupLabel ?? null }
+      : {}),
     sphMin: v.sphMin,
     sphMax: v.sphMax,
     cylMin: v.cylMin,
@@ -742,6 +750,179 @@ export function toCatalogMatrixVariants(
  * Every sheet is a separate Excel-like block; the UI stacks them.
  */
 export function buildCatalogMatrix(
+  variants: CatalogMatrixVariantInput[],
+  family: CatalogMatrixFamilyCaps,
+  options: BuildCatalogMatrixOptions = {}
+): CatalogMatrixModel {
+  const grouped = new Map<string, CatalogMatrixVariantInput[]>();
+  const rest: CatalogMatrixVariantInput[] = [];
+  for (const v of variants) {
+    if (!v.skuGroupId) {
+      rest.push(v);
+      continue;
+    }
+    const list = grouped.get(v.skuGroupId);
+    if (list) list.push(v);
+    else grouped.set(v.skuGroupId, [v]);
+  }
+  if (grouped.size === 0) return buildRangeMatrix(variants, family, options);
+
+  const sheets: CatalogMatrixSheet[] = [];
+  for (const [groupId, members] of grouped) {
+    const label = members[0]!.skuGroupLabel?.trim() || "Grouped product";
+    const blocks = new Map<string, { kind: CatalogMatrixSheetKind; axis: number | null; members: CatalogMatrixVariantInput[]; sheets: CatalogMatrixSheet[] }>();
+    for (const range of groupVariants(members)) {
+      for (const sheet of buildRangeMatrix(range.variants, family, options).sheets) {
+        const blockKey = `${sheet.kind}|axis:${range.axis ?? "none"}`;
+        const block = blocks.get(blockKey);
+        if (block) {
+          block.sheets.push(sheet);
+          block.members.push(...range.variants);
+        } else {
+          blocks.set(blockKey, {
+            kind: sheet.kind,
+            axis: range.axis,
+            members: [...range.variants],
+            sheets: [sheet],
+          });
+        }
+      }
+    }
+    const multiple = blocks.size > 1;
+    const ordered = [...blocks].toSorted(
+      ([, a], [, b]) =>
+        KIND_RANK[a.kind] - KIND_RANK[b.kind] || (a.axis ?? -1) - (b.axis ?? -1)
+    );
+    for (const [blockKey, block] of ordered) {
+      sheets.push(
+        mergeGroupSheets({
+          groupId,
+          label,
+          blockKey,
+          ...block,
+          withEye: family.supportsEye,
+          showBlock: multiple,
+        })
+      );
+    }
+  }
+  return { sheets: [...sheets, ...buildRangeMatrix(rest, family, options).sheets] };
+}
+
+const KIND_RANK: Record<CatalogMatrixSheetKind, number> = {
+  "sph-cyl": 0,
+  sphere: 1,
+  "cyl-axis": 2,
+  compound: 3,
+  cross: 4,
+};
+
+const BLOCK_LABEL: Record<CatalogMatrixSheetKind, string> = {
+  "sph-cyl": "SPH × CYL",
+  sphere: "Sphere",
+  "cyl-axis": "CYL + Axis",
+  compound: "Compound",
+  cross: "Cross",
+};
+
+function mergeGroupSheets(input: {
+  groupId: string;
+  label: string;
+  blockKey: string;
+  kind: CatalogMatrixSheetKind;
+  axis: number | null;
+  members: CatalogMatrixVariantInput[];
+  sheets: CatalogMatrixSheet[];
+  withEye: boolean;
+  showBlock: boolean;
+}): CatalogMatrixSheet {
+  const first = input.sheets[0]!;
+  const dataColumns =
+    first.dataAxis === "cyl"
+      ? [...new Map(input.sheets.flatMap((s) => s.dataColumns).map((c) => [c.key, c])).values()].toSorted(
+          (a, b) => comparePowerMagnitude(a.cyl ?? 0, b.cyl ?? 0)
+        )
+      : buildAddColumns(input.members, input.withEye);
+
+  const sourceRows = new Map<string, CatalogMatrixRow[]>();
+  for (const sheet of input.sheets) {
+    for (const row of sheet.rows) {
+      const list = sourceRows.get(row.key);
+      if (list) list.push(row);
+      else sourceRows.set(row.key, [row]);
+    }
+  }
+
+  const rows: Array<{ row: CatalogMatrixRow; sph: number; cyl: number }> = [];
+  for (const [key, sources] of sourceRows) {
+    const sample = Object.values(sources[0]!.cells)[0];
+    if (!sample) continue;
+    const { sph, cyl, axis } = sample.cellKey;
+    const cells: Record<string, CatalogMatrixCell> = {};
+    for (const column of dataColumns) {
+      let cell: CatalogMatrixCell | undefined;
+      for (const source of sources) {
+        const candidate = source.cells[column.key];
+        if (candidate?.present) {
+          cell = candidate;
+          break;
+        }
+      }
+      cells[column.key] =
+        cell ??
+        emptyCell(
+          {
+            sph,
+            cyl: first.dataAxis === "cyl" ? (column.cyl ?? 0) : cyl,
+            add: column.add,
+            axis,
+            eye:
+              first.dataAxis === "add" && input.withEye
+                ? eyeValueFromLabel(column.eye ?? "—")
+                : null,
+          },
+          false
+        );
+    }
+    rows.push({ row: { key, stub: sources[0]!.stub, cells }, sph, cyl });
+  }
+  rows.sort((a, b) =>
+    first.dataAxis === "cyl" || input.kind === "sphere"
+      ? comparePowerMagnitude(a.sph, b.sph)
+      : comparePowerMagnitude(a.cyl, b.cyl) || comparePowerMagnitude(a.sph, b.sph)
+  );
+  const mergedRows = rows.map((r) => r.row);
+  const cells: Record<string, Record<string, CatalogMatrixCell>> = {};
+  for (const row of mergedRows) cells[row.key] = row.cells;
+
+  const blockLabel = [
+    BLOCK_LABEL[input.kind],
+    input.axis != null ? `Axis ${input.axis}°` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const bounds = {
+    sphMin: Math.min(...input.members.map((m) => Math.min(m.sphMin, m.sphMax))),
+    sphMax: Math.max(...input.members.map((m) => Math.max(m.sphMin, m.sphMax))),
+    cylMin: Math.min(...input.members.map((m) => Math.min(m.cylMin, m.cylMax))),
+    cylMax: Math.max(...input.members.map((m) => Math.max(m.cylMin, m.cylMax))),
+  };
+
+  return {
+    kind: input.kind,
+    key: `sku-group:${input.groupId}|${input.blockKey}`,
+    title: input.showBlock ? `${input.label} · ${blockLabel}` : input.label,
+    subtitle: rangeSubtitle(bounds),
+    stubColumns: first.stubColumns,
+    dataAxis: first.dataAxis,
+    dataColumns,
+    rows: mergedRows,
+    cells,
+    skuGroupId: input.groupId,
+  };
+}
+
+function buildRangeMatrix(
   variants: CatalogMatrixVariantInput[],
   family: CatalogMatrixFamilyCaps,
   options: BuildCatalogMatrixOptions = {}
@@ -783,14 +964,7 @@ export function buildCatalogMatrix(
     if (cross) sheets.push(cross);
   }
 
-  const kindRank: Record<CatalogMatrixSheetKind, number> = {
-    "sph-cyl": 0,
-    sphere: 1,
-    "cyl-axis": 2,
-    compound: 3,
-    cross: 4,
-  };
-  sheets.sort((a, b) => kindRank[a.kind] - kindRank[b.kind]);
+  sheets.sort((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind]);
 
   return { sheets };
 }

@@ -40,7 +40,7 @@
 | Power-range APIs | `app/api/admin/catalog/power-ranges/` |
 | Product APIs | `app/api/admin/catalog/lens-products/` (+ `variants/[id]`) |
 | Seed | `prisma/seed-lens-catalog-attributes.ts` |
-| Migrations | `…_lens_product_catalog_attributes/`, `…_lens_power_ranges/`, `20261103160000_lens_product_parent_variants/`, `…_coating_identity/`, progressive / axis / eye migrations, `20261226120000_product_sku_group_multi/` |
+| Migrations | `…_lens_product_catalog_attributes/`, `…_lens_power_ranges/`, `20261103160000_lens_product_parent_variants/`, `…_coating_identity/`, progressive / axis / eye migrations, `20261226120000_product_sku_group_multi/`, `20261228120000_wholesale_line_sku_group/` |
 | Nav | `components/admin-sidebar.tsx` (Attributes + Products & catalog) |
 | Older leaf-generation stack (separate) | `CatalogProduct` / `CatalogRange`, `app/lib/admin-catalog.ts`, `/api/admin/catalog/products` |
 | Wholesale cards (separate) | `CatalogProductLine`, `catalog-product-lines.ts` |
@@ -183,8 +183,9 @@ Bounds edit rejected when range is used by any variant.
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/admin/catalog/lens-products` | `?view=flat\|grouped`; filters `q`, `familyId`, `baseId`, `materialId`, `coatingId`, `isActive` (+ `powerRangeId` on flat) |
-| GET | `/api/admin/catalog/lens-products/:id` | Parent detail + variants |
+| GET | `/api/admin/catalog/lens-products` | `?view=flat\|grouped\|sell`; filters `q`, `familyId`, `baseId`, `materialId`, `coatingId`, `isActive` (+ `powerRangeId` on flat). `view=sell` returns one row per active group or ungrouped range, with search and status applied after collapse |
+| GET | `/api/admin/catalog/lens-products/:id` | Parent detail + variants, active `skuGroups`, and `skuGroupId` / `skuGroupLabel` on each variant |
+| PATCH | `/api/admin/catalog/sku-groups/:groupId/price` | Set the group selling price and every member's selling price in one transaction |
 | POST | `/api/admin/catalog/lens-products` | Create parent (or reuse) + variants. Body `preview: true` → preview only (no separate `/preview` route) |
 | POST | `/api/admin/catalog/lens-products/:id` | Add more ranges / axes / ADDs (not PATCH) |
 | GET/PATCH | `/api/admin/catalog/lens-products/variants/:id` | Range-card detail (includes `rangeCard`) / update price·active on every sibling of that range × axis |
@@ -209,15 +210,28 @@ Bounds edit rejected when range is used by any variant.
 }
 ```
 
-Validation: Family + Base required; other parent FKs optional but must be active when set; base↔material when material set; ≥1 power range; progressive type only if family supports it; axis/ADD only if family supports; CYL=0 forces null axis; V2 expands eyes. Existing `(range, axis, ADD, eye)` children skipped. Parent create + variant inserts + audit in one transaction; empty new parent cleaned up on child failure. SKU collisions with another product remain errors.
+Validation: Family + Base required; other parent FKs optional but must be active when set; base↔material when material set; ≥1 power range; progressive type only if family supports it; axis/ADD only if family supports; CYL=0 forces null axis; V2 expands eyes. Existing `(range, axis, ADD, eye)` children skipped. Parent create + variant inserts + audit in one transaction; empty new parent cleaned up on child failure. SKU collisions with another product remain errors. A new child on an existing range card inherits that card's prices and status and joins its group.
 
 **Note:** Older `/api/admin/catalog/products` serves the separate `CatalogProduct` leaf-generation path — do not mix with `LensProduct` UI.
 
 ### 5.4 Client wrappers
 
-`app/lib/admin-lens-catalog.ts` — `fetchLensAttributes`, `fetchLensProducts`, `createLensProductRequest`, `previewLensProductRequest` (`preview: true`), `addLensProductVariantsRequest` (**POST** `:id`), variant PATCH, power-range helpers, multi-group wrappers (`fetchProductSkuGroups`, create/update/activate by `groupId`).
+`app/lib/admin-lens-catalog.ts` — `fetchLensAttributes`, `fetchLensProducts`, `createLensProductRequest`, `previewLensProductRequest` (`preview: true`), `addLensProductVariantsRequest` (**POST** `:id`), variant PATCH, power-range helpers, multi-group wrappers (`fetchProductSkuGroups`, create/update/activate by `groupId`, `updateProductSkuGroupPriceRequest`), and `fetchCatalogSellRows`.
 
 Catalog list identity is query-time collapse in `app/lib/catalog/catalog-range-card.ts` (`powerRangeId` + `axisId`). Stored `skuCode` strings are unchanged.
+
+### 5.5 Group as one product
+
+| Module | Role |
+|--------|------|
+| `product-sku-group-name.ts` | Client-safe generated group name and stored-name rules |
+| `product-sku-group-identity.ts` | Batch loader for active group `id`, `label`, `sellingPrice` |
+| `catalog-sell-product.ts` | `collapseToSellProducts`: active groups plus ungrouped range cards |
+| `range-card-write.ts` | Single writer for range card prices and status, used by edit and intake |
+| `product-sku-group-picker.ts` / `product-sku-group-resolve.ts` | `view=sell` picker and `groupId` / `rangeKey` resolve |
+| `power-wise-stock-core.ts` | `resolveStockSheet`: `sku-group:<id>` for grouped variants |
+
+Ops details are in [../product-grouping/runbook.md](../product-grouping/runbook.md). Web and mobile work is in [../product-grouping/client-followups.md](../product-grouping/client-followups.md).
 
 ---
 
@@ -226,12 +240,13 @@ Catalog list identity is query-time collapse in `app/lib/catalog/catalog-range-c
 | Page | Route | Notes |
 |------|-------|--------|
 | Attributes | `/inventory/attributes` | Tabs for all masters + Power range |
-| Catalog | `/inventory/products-catalog` | **Flat** = parent → range × axis (opens the range hub). **Grid** = parent browse cards; range chips unique by range × axis. Counts use `rangeCount`, not SKU length. |
+| Catalog | `/inventory/products-catalog` | **Flat** = one row per active group, plus parent → range × axis for ungrouped ranges. **Grid** = parent browse cards listing groups and ungrouped ranges. |
+| Group detail | `/inventory/products-catalog/groups/[groupId]` | Group name, price, member ranges, price edit, combined matrix |
 | New | `/inventory/products-catalog/new` | Parent attrs (Family/Base required); multi ranges; live preview |
-| Parent hub | `/inventory/products-catalog/[id]` | Tabs: Overview, Ranges (default), Matrix, Add range, Grouping. Ranges tab is one row per range × axis. Hub subtitle uses range count. `?tab=` in URL. Missing/invalid tab → Ranges. `?axis=` without tab opens Matrix. Matrix sheet title click sets `?tab=matrix&axis=`. Matrix still uses ADD/eye columns. Grouping save/activate/deactivate/delete refetches the parent |
+| Parent hub | `/inventory/products-catalog/[id]` | Tabs: Overview, Ranges (default), Matrix, Add range, Grouping. Ranges tab is one expandable row per active group and one row per ungrouped range × axis. Hub subtitle counts groups and ungrouped ranges. `?tab=` in URL. Missing/invalid tab → Ranges. `?axis=` without tab opens Matrix. Matrix sheet title click sets `?tab=matrix&axis=`. Matrix still uses ADD/eye columns. Grouping save/activate/deactivate/delete refetches the parent |
 | Parent edit | `/inventory/products-catalog/[id]/edit` | Coating only. Family / base / index stay locked. Current coating stays in the list even if inactive |
-| Range hub | `/inventory/products-catalog/variants/[id]` | Collapsed range × axis identity, prices, status, child SKU count, Edit. ADD/eye stay on children, not on this header |
-| Range edit | `/inventory/products-catalog/variants/[id]/edit` | Purchase / selling / active written to every ADD/eye sibling of the range × axis. PATCH existing variant route. Active-group lock blocks sell-price change and deactivate |
+| Range hub | `/inventory/products-catalog/variants/[id]` | Collapsed range × axis identity, prices, status, child SKU count, Edit. ADD/eye stay on children, not on this header. Links to the owning group when grouped |
+| Range edit | `/inventory/products-catalog/variants/[id]/edit` | Purchase / selling / active written to every ADD/eye sibling of the range × axis. One PATCH with all changed fields. Active-group lock blocks sell-price change and deactivate |
 
 Reusable pieces: `SkuChip`, fields in `catalog-field.tsx`, `VariantPreviewTable`, `CatalogMatrixPanel`, hub tabs / overview / ranges table / add-range form, plus shared `AdminTable` / `AdminSelect` / `AdminPage`. Live stock stays on `/inventory/stock-matrix/[id]`.
 
@@ -252,13 +267,15 @@ Match current inventory catalog look — do not invent a new visual system.
 | Matrix | `CatalogMatrixPanel` — stacked sheets, frozen stubs, Current/Threshold/Target triad boxes; Cross Style B disables gap-fail cells (`allowed: false`), no tabs |
 | SKU display | `SkuChip` for compact codes |
 
-**Flat view:** expandable rows — top-level group (flat group name + power bounds) → axis subgroup → variant SKU rows. Fetches `view=flat`. Filters: search, family, base, material, coating, active.
+**Flat view:** each active group is one row linking to the group detail page. Ungrouped ranges keep expandable rows — top-level group (flat group name + power bounds) → axis subgroup → variant SKU rows. Fetches `view=sell` with server paging. Filters: search, family, base, material, coating, active.
 
-**Grid view:** **parent browse cards** — one card per `LensProduct`. Face: family/base title, attribute summary, attr chips, `rangeCount` (range × axis), unique range × axis chips, status. Entire card links to `/inventory/products-catalog/[id]`. Fetches `view=grouped` with server pagination. **Do not** nest Flat’s axis tree inside cards.
+**Grid view:** **parent browse cards** — one card per `LensProduct`. Face: family/base title, attribute summary, attr chips, sell product count, group and ungrouped range × axis chips, status. Entire card links to `/inventory/products-catalog/[id]`. Fetches `view=grouped` with server pagination. **Do not** nest Flat’s axis tree inside cards.
 
 ### 6.2 Matrix
 
 `buildCatalogMatrix` in `catalog-matrix.ts` (0.25 steps, family sheets) — no per-cell API. Each sheet: `stubColumns`, `dataAxis`, `dataColumns`. Cells carry `present` + `allowed` (`allowed: false` = Cross Style B gap-fail / disabled triad). Panel stacks sheets Excel-like; freezes stubs; **one sheet per axis** (largest first); SPH/CYL via `comparePowerMagnitude` (abs ascending); Compound/Cross CYL-major. Pass `familyLabel` for sheet titles. `CatalogMatrixPanel` renders Current/Threshold/Target boxes; pass `editable` when stock leaf rules can save.
+
+When variants carry `skuGroupId` and `skuGroupLabel`, `buildCatalogMatrix` merges sheets of the same group, kind, and axis into one sheet titled with the group name. Each cell keeps its own `variantId`, and cells outside every member range are disabled. Other axes and kinds stay as separate blocks.
 
 ---
 

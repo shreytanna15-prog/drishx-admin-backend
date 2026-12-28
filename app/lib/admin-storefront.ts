@@ -46,6 +46,7 @@ export type StorefrontMembershipItem = {
   baseCode: string;
   isActive: boolean;
   variantCount: number;
+  sellProductCount?: number;
   familyCode: string;
   familyName: string;
   summary: string;
@@ -58,6 +59,7 @@ export type StorefrontPinCandidate = {
   baseCode: string;
   isActive: boolean;
   variantCount: number;
+  sellProductCount?: number;
   familyCode: string;
   familyName: string;
   summary: string;

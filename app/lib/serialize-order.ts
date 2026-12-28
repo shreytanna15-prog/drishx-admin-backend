@@ -19,6 +19,8 @@ export function serializeWholesaleLineItem(line: {
   id: string;
   powerKey: string;
   lensProductPowerId?: string | null;
+  productSkuGroupId?: string | null;
+  productSkuGroupLabel?: string | null;
   quantity: number;
   reservedQuantity: number;
   pickedQuantity?: number;
@@ -37,6 +39,8 @@ export function serializeWholesaleLineItem(line: {
     id: line.id,
     powerKey: line.powerKey,
     lensProductPowerId: line.lensProductPowerId ?? null,
+    productSkuGroupId: line.productSkuGroupId ?? null,
+    productSkuGroupLabel: line.productSkuGroupLabel ?? null,
     quantity: line.quantity,
     reservedQuantity: line.reservedQuantity,
     pickedQuantity: line.pickedQuantity ?? 0,

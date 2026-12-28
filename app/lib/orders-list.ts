@@ -356,6 +356,8 @@ export function serializeOrderListItem(order: ListOrderRow, role: string) {
     dispatchOverridden: Boolean(order.dispatchOverrideStamp),
     orderSource: order.orderSource ?? null,
     lensProductPowerId: order.lensProductPowerId ?? null,
+    productSkuGroupId: order.productSkuGroupId ?? null,
+    productSkuGroupLabel: order.productSkuGroupLabel ?? null,
     catalogLabel: formatOrderCatalogLabel(order),
     placedByUserId: order.placedByUserId ?? null,
     hasOrderImage,

@@ -85,6 +85,8 @@ export type LensProductVariant = {
   purchasePrice: number;
   sellingPrice: number;
   isActive: boolean;
+  skuGroupId?: string | null;
+  skuGroupLabel?: string | null;
   createdAt: string;
   updatedAt: string;
   powerRange: {
@@ -165,7 +167,16 @@ export type LensProduct = {
   attributeSummary: string;
   variantCount: number;
   rangeCount?: number;
+  skuGroups?: LensProductSkuGroup[];
   variants: LensProductVariant[];
+};
+
+export type LensProductSkuGroup = {
+  id: string;
+  label: string;
+  sellingPrice: number;
+  primaryVariantId: string | null;
+  memberVariantIds: string[];
 };
 
 export type CompatibilityResponse = {
@@ -308,6 +319,50 @@ export function fetchLensProducts(params?: {
   >(`/api/admin/catalog/lens-products?${sp.toString()}`);
 }
 
+export type CatalogListParams = {
+  q?: string;
+  familyId?: string;
+  baseId?: string;
+  materialId?: string;
+  coatingId?: string;
+  isActive?: boolean | null;
+  page?: number;
+  limit?: number;
+};
+
+export type CatalogSellRow = {
+  key: string;
+  kind: "group" | "range";
+  productId: string;
+  groupId: string | null;
+  label: string;
+  attributeSummary: string;
+  rangeLabel: string;
+  sellingPrice: number | null;
+  sphMin: number;
+  sphMax: number;
+  cylMin: number;
+  cylMax: number;
+  isActive: boolean;
+  statusMixed: boolean;
+  cards: NonNullable<LensProductVariant["rangeCard"]>[];
+};
+
+export async function fetchCatalogSellRows(params: CatalogListParams) {
+  const sp = new URLSearchParams({ view: "sell" });
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== "") sp.set(k, String(v));
+  }
+  return adminFetch<Paginated<CatalogSellRow>>(
+    `/api/admin/catalog/lens-products?${sp.toString()}`
+  );
+}
+
+export async function fetchCatalogParents(params: CatalogListParams) {
+  const res = await fetchLensProducts({ ...params, view: "grouped" });
+  return { ...res, items: res.items as LensProduct[] } as Paginated<LensProduct>;
+}
+
 export function fetchLensProduct(id: string) {
   return adminFetch<{ product: LensProduct }>(
     `/api/admin/catalog/lens-products/${id}`
@@ -401,6 +456,8 @@ export type CatalogMatrixStockResponse = {
     eye: string | null;
     addition: { value: number | null } | null;
     addMin: number | null;
+    skuGroupId?: string | null;
+    skuGroupLabel?: string | null;
   }>;
   leaves: Record<string, CatalogStockLeaf>;
 };
@@ -451,6 +508,8 @@ export type ProductSkuGroup = {
   id: string;
   productId: string;
   name: string | null;
+  label: string;
+  generatedName: string;
   sellingPrice: number;
   isActive: boolean;
   primaryVariantId: string | null;
@@ -541,6 +600,22 @@ export function previewProductSkuGroupRequest(
 export function fetchProductSkuGroups(productId: string) {
   return adminFetch<{ groups: ProductSkuGroup[] }>(
     `/api/admin/catalog/lens-products/${productId}/sku-groups`
+  );
+}
+
+export function fetchProductSkuGroupById(groupId: string) {
+  return adminFetch<{ group: ProductSkuGroup }>(
+    `/api/admin/catalog/sku-groups/${groupId}`
+  );
+}
+
+export function updateProductSkuGroupPriceRequest(
+  groupId: string,
+  sellingPrice: number
+) {
+  return adminFetch<{ group: ProductSkuGroup }>(
+    `/api/admin/catalog/sku-groups/${groupId}/price`,
+    { method: "PATCH", body: JSON.stringify({ sellingPrice }) }
   );
 }
 

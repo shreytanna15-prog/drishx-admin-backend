@@ -12,6 +12,8 @@ import {
 } from "../../../lib/stock-intake";
 import { fulfillProcurementOrder, getOrderLensId } from "../../../lib/order-inventory";
 import { receiveCatalogStockLine } from "../../../lib/catalog/catalog-stock-receive";
+import { applyIntakeRangeCardPrices } from "../../../lib/catalog/range-card-write";
+import { ProductSkuGroupError } from "../../../lib/catalog/product-sku-group-errors";
 import { recordProcurementReceipt } from "../../../lib/procurement-requests";
 import {
   findProcurementReplay,
@@ -271,13 +273,17 @@ export async function POST(req: NextRequest) {
             client: tx,
           });
           if (Number.isFinite(parsedSellingPrice) && parsedSellingPrice > 0) {
-            await tx.lensProductVariant.update({
-              where: { id: received.variantId },
-              data: {
-                purchasePrice: parsedCostPrice,
-                sellingPrice: parsedSellingPrice,
-              },
-            });
+            await applyIntakeRangeCardPrices(
+              tx,
+              [
+                {
+                  variantId: received.variantId,
+                  purchasePrice: parsedCostPrice,
+                  sellingPrice: parsedSellingPrice,
+                },
+              ],
+              session.userId
+            );
           }
           lens = {
             id: received.powerId,
@@ -379,6 +385,12 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
   } catch (error) {
+    if (error instanceof ProductSkuGroupError) {
+      return NextResponse.json(
+        { error: error.message, code: error.code },
+        { status: error.status }
+      );
+    }
     console.error("POST /api/expenses/procurement error:", error);
     // P2002 = unique violation. With deterministic references this is the
     // database-level backstop for a concurrent duplicate submission.

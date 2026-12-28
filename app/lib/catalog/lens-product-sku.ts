@@ -187,7 +187,7 @@ export function buildPowerNameToken(
   return `${compact} (${formatPowerRangeSpan(sphMin, sphMax)} / ${formatPowerRangeSpan(cylMin, cylMax)})`;
 }
 
-function lensProductNameAttrWords(
+export function lensProductNameAttrWords(
   parts: Pick<
     LensProductNameParts,
     | "materialCode"

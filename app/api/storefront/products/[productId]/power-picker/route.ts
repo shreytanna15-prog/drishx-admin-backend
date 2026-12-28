@@ -4,7 +4,7 @@ import { getProductPowerPicker } from "@/app/lib/catalog/product-sku-group-picke
 type Ctx = { params: Promise<{ productId: string }> };
 
 // GET /api/storefront/products/:productId/power-picker
-export async function GET(_req: NextRequest, ctx: Ctx) {
+export async function GET(req: NextRequest, ctx: Ctx) {
   try {
     const { productId } = await ctx.params;
     const id = productId?.trim();
@@ -14,7 +14,11 @@ export async function GET(_req: NextRequest, ctx: Ctx) {
         { status: 400 }
       );
     }
-    const picker = await getProductPowerPicker(id);
+    const sp = new URL(req.url).searchParams;
+    const picker = await getProductPowerPicker(id, {
+      view: sp.get("view"),
+      rangeKey: sp.get("rangeKey"),
+    });
     return NextResponse.json(picker);
   } catch (error) {
     console.error("GET power-picker", error);

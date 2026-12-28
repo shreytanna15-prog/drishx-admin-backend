@@ -9,6 +9,10 @@ import {
 import { prisma } from "../../../lib/prisma";
 import { assertLegacySelfServeAllowed } from "../../../lib/catalog/catalog-order-feature-flags";
 import {
+  loadSkuGroupIdentityByPower,
+  type SkuGroupIdentity,
+} from "../../../lib/catalog/product-sku-group-identity";
+import {
   buildWholesaleCartLineKey,
   buildWholesaleSpecFromInput,
   summarizeWholesaleSpec,
@@ -277,6 +281,7 @@ export async function POST(req: NextRequest) {
     }
 
     let onHand = 0;
+    let skuGroup: SkuGroupIdentity | null = null;
     if (parsed.catalogNative) {
       const overrideIds = [
         ...new Set(Object.values(parsed.input.powerIdOverrides ?? {})),
@@ -296,6 +301,11 @@ export async function POST(req: NextRequest) {
           sum + Math.max(0, Number(leaf.quantity) - Number(leaf.blockedQty)),
         0
       );
+      const groups = await loadSkuGroupIdentityByPower(overrideIds);
+      const first = groups.get(overrideIds[0]!);
+      if (first && overrideIds.every((id) => groups.get(id)?.id === first.id)) {
+        skuGroup = first;
+      }
     } else {
       // D4: legacy (non catalog-native) wholesale cart writes are retired.
       try {
@@ -325,7 +335,7 @@ export async function POST(req: NextRequest) {
       lineType: CartLineType.WHOLESALE,
       wholesaleSpec: spec,
       quantity: totalPieces,
-      unitPrice: parsed.unitPrice,
+      unitPrice: skuGroup?.sellingPrice ?? parsed.unitPrice,
       lensProductPowerId: parsed.primaryPowerId,
       sph: null,
       cyl: null,
@@ -333,11 +343,11 @@ export async function POST(req: NextRequest) {
       axis: spec.productAxis,
       brand: parsed.brand,
       coating: parsed.coating,
-      item: parsed.item,
+      item: skuGroup?.label ?? parsed.item,
       lensTypeLabel: parsed.lensTypeLabel,
     });
 
-    const item = mapReservationToCartItem(row, onHand);
+    const item = mapReservationToCartItem(row, onHand, skuGroup);
 
     return NextResponse.json({
       item,

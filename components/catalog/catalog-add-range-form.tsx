@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { LensAttribute, LensProduct } from "@/app/lib/admin-lens-catalog";
 import { parseCatalogMoney } from "@/app/lib/catalog/catalog-money";
+import { rangeCardKey } from "@/app/lib/catalog/catalog-range-card";
 import { useGetLensAttributes } from "@/app/lib/modules/lens-catalog/query/use-get-lens-attributes";
 import { useGetPowerRanges } from "@/app/lib/modules/lens-catalog/query/use-get-power-ranges";
 import { useAddLensProductVariants } from "@/app/lib/modules/lens-catalog/mutation/use-add-lens-product-variants";
@@ -95,6 +96,28 @@ export function CatalogAddRangeForm({
   }, [addIds, powerRanges]);
 
   const showAddAxisMulti = supportsAxis && addRangesAllowAxis;
+
+  const inheritedCount = useMemo(() => {
+    const existing = new Set(
+      product.variants.map((v) => rangeCardKey(v.powerRangeId, v.axisId))
+    );
+    const byId = new Map(powerRanges.map((r) => [r.id, r]));
+    let count = 0;
+    for (const id of addIds) {
+      const r = byId.get(id);
+      const axisChoices: Array<string | null> =
+        showAddAxisMulti &&
+        addAxisIds.length > 0 &&
+        r &&
+        powerRangeAllowsAxis(r.cylMin, r.cylMax)
+          ? addAxisIds
+          : [null];
+      for (const axisId of axisChoices) {
+        if (existing.has(rangeCardKey(id, axisId))) count += 1;
+      }
+    }
+    return count;
+  }, [product.variants, powerRanges, addIds, addAxisIds, showAddAxisMulti]);
 
   async function addRanges() {
     if (addIds.length === 0) return;
@@ -193,6 +216,16 @@ export function CatalogAddRangeForm({
           />
         </label>
       </div>
+
+      {inheritedCount > 0 ? (
+        <p className="mt-3 text-sm text-(--brand-text-muted)">
+          {inheritedCount === 1
+            ? "1 selected range already exists."
+            : `${inheritedCount} selected ranges already exist.`}{" "}
+          New options on an existing range keep that range&apos;s prices and
+          status. The prices above apply only to new ranges.
+        </p>
+      ) : null}
 
       <Button
         type="button"

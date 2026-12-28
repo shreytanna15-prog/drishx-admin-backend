@@ -61,7 +61,32 @@ export type PowerWiseVariantRow = {
   totalReserved: number;
   totalAvailable: number;
   totalBlocked: number;
+  skuGroupId?: string;
+  skuGroupLabel?: string;
+  axes?: number[];
 };
+
+export function powerWiseAxisLabel(row: PowerWiseVariantRow): string {
+  if (row.axes && row.axes.length > 1) return row.axes.join(", ");
+  return row.axis != null ? String(row.axis) : "—";
+}
+
+/** Session that freezes this sheet, matched by key or any member variant. */
+export function findSheetSession<
+  S extends { productId: string | null; seedVariantId: string | null; groupKey: string | null },
+>(
+  sessions: S[],
+  productId: string,
+  sheet: { groupKey: string; variantIds: string[] }
+): S | undefined {
+  const members = new Set(sheet.variantIds);
+  return sessions.find(
+    (s) =>
+      s.productId === productId &&
+      (s.groupKey === sheet.groupKey ||
+        (s.seedVariantId != null && members.has(s.seedVariantId)))
+  );
+}
 
 export type PowerWiseMatrixCell = {
   onHand: number;
@@ -81,6 +106,8 @@ export type PowerWiseVariantMatrix = {
   additions: number[];
   eyes: string[];
   variantCount: number;
+  skuGroupId?: string | null;
+  skuGroupLabel?: string | null;
   family: CatalogMatrixFamilyCaps & { code: string; name: string };
   variants: Array<{
     id: string;
@@ -92,6 +119,8 @@ export type PowerWiseVariantMatrix = {
     eye: string | null;
     addition: { value: number | null } | null;
     addMin: number | null;
+    skuGroupId?: string | null;
+    skuGroupLabel?: string | null;
   }>;
   leaves: Record<string, PowerWiseMatrixCell>;
   matrix: CatalogMatrixModel;
@@ -160,10 +189,13 @@ export function fetchPowerWiseVariants(
 
 export function fetchPowerWiseVariantMatrix(
   productId: string,
-  variantId: string
+  variantId: string,
+  options?: { followOpenSession?: boolean }
 ) {
   return adminFetch<PowerWiseVariantMatrix>(
-    `/api/admin/stock/power-wise/products/${productId}/variants/${variantId}/matrix`
+    `/api/admin/stock/power-wise/products/${productId}/variants/${variantId}/matrix${
+      options?.followOpenSession ? "?session=open" : ""
+    }`
   );
 }
 

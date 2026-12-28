@@ -1,5 +1,10 @@
 import { adminFetch } from "@/app/lib/admin-api";
 import type { Paginated } from "@/app/lib/types/api-client";
+import type { SellPickerDto } from "@/app/lib/catalog/product-sku-group-picker";
+import type {
+  ResolveSelectionInput,
+  ResolveSelectionResult,
+} from "@/app/lib/catalog/product-sku-group-resolve";
 
 export type OrderCustomer = {
   id: string;
@@ -20,6 +25,8 @@ export type AdminWholesaleLineItem = {
   id: string;
   powerKey: string;
   lensProductPowerId?: string | null;
+  productSkuGroupId?: string | null;
+  productSkuGroupLabel?: string | null;
   quantity: number;
   reservedQuantity?: number;
   pickedQuantity?: number;
@@ -1063,11 +1070,15 @@ export type AdminCatalogPowerHit = {
   eye: string | null;
   price: number;
   available: number;
+  skuGroupId?: string | null;
+  variantName?: string;
 };
 
 export async function searchAdminCatalogPowers(params: {
   q?: string;
   productId?: string;
+  skuGroupId?: string;
+  rangeKey?: string;
   page?: number;
   limit?: number;
 }): Promise<{ items: AdminCatalogPowerHit[]; total?: number; hasMore?: boolean }> {
@@ -1075,94 +1086,28 @@ export async function searchAdminCatalogPowers(params: {
     page: String(params.page ?? 1),
     limit: String(params.limit ?? 24),
   });
+  if (params.skuGroupId) qs.set("skuGroupId", params.skuGroupId);
+  if (params.rangeKey) qs.set("rangeKey", params.rangeKey);
   if (params.q?.trim()) qs.set("q", params.q.trim());
   if (params.productId?.trim()) qs.set("productId", params.productId.trim());
   return adminFetch(`/api/catalog/powers?${qs}`);
 }
 
-export type AdminGroupedPickerGroup = {
-  id: string;
-  productId: string;
-  label: string;
-  sellingPrice: number;
-  axes: number[];
-  additions?: number[];
-  eyes?: string[];
-};
-
-export type AdminGroupedPickerCard =
-  | {
-      kind: "group";
-      group: AdminGroupedPickerGroup;
-      sphValues: number[];
-      allowedCylBySph: Record<string, number[]>;
-      allowedCylBySphByAxis?: Record<string, Record<string, number[]>>;
-    }
-  | {
-      kind: "range";
-      key: string;
-      powerRangeId: string;
-      axisId: string | null;
-      axis: number | null;
-      rangeLabel: string;
-      displaySku: string;
-      displayName: string;
-      representativeVariantId: string;
-      childVariantIds: string[];
-      sellingPrice: number;
-      sphMin: number;
-      sphMax: number;
-      cylMin: number;
-      cylMax: number;
-      additions: number[];
-      eyes: string[];
-    };
-
 export type AdminGroupedPickerDto =
   | { groupingEnabled: boolean; mode: "legacy_list" }
-  | {
-      groupingEnabled: true;
-      mode: "grouped";
-      group: AdminGroupedPickerGroup;
-      sphValues: number[];
-      allowedCylBySph: Record<string, number[]>;
-      allowedCylBySphByAxis?: Record<string, Record<string, number[]>>;
-    }
-  | {
-      groupingEnabled: true;
-      mode: "cards";
-      cards: AdminGroupedPickerCard[];
-    };
+  | SellPickerDto;
 
-export type AdminResolveSelectionResult = {
-  lensProductPowerId: string | null;
-  variantId: string;
-  groupId: string;
-  sellingPrice: number;
-  available: number;
-  sph: number;
-  cyl: number;
-  axis: number | null;
-  addition: number | null;
-  eye: string | null;
-  name: string;
-};
+export type AdminResolveSelectionResult = ResolveSelectionResult;
 
-export function fetchAdminProductPowerPicker(productId: string) {
+export function fetchAdminProductPowerPicker(productId: string, rangeKey?: string) {
+  const qs = new URLSearchParams({ view: "sell" });
+  if (rangeKey) qs.set("rangeKey", rangeKey);
   return adminFetch<AdminGroupedPickerDto>(
-    `/api/storefront/products/${encodeURIComponent(productId)}/power-picker`
+    `/api/storefront/products/${encodeURIComponent(productId)}/power-picker?${qs}`
   );
 }
 
-export function resolveAdminPowerSelection(body: {
-  productId: string;
-  sph: number;
-  cyl: number;
-  axis?: number | null;
-  groupId?: string | null;
-  addition?: number | null;
-  eye?: string | null;
-}) {
+export function resolveAdminPowerSelection(body: ResolveSelectionInput) {
   return adminFetch<AdminResolveSelectionResult>(
     `/api/catalog/powers/resolve-selection`,
     {
@@ -1202,6 +1147,8 @@ export function getAdminCatalogNegotiationConfig() {
 export type AdminCartPriceQuote = {
   items: Array<{
     powerId: string;
+    productSkuGroupId?: string | null;
+    productSkuGroupLabel?: string | null;
     listPairPrice: number;
     pairUnitPrice: number;
     pieceQuantity: number;

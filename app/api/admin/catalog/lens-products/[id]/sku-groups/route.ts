@@ -2,8 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSessionOrUnauthorized } from "../../../../../../lib/session-auth";
 import {
   createProductSkuGroup,
-  listProductSkuGroups,
-} from "../../../../../../lib/catalog/product-sku-group-crud";
+  listProductSkuGroups, skuGroupActor } from "../../../../../../lib/catalog/product-sku-group-crud";
 import { ProductSkuGroupError } from "../../../../../../lib/catalog/product-sku-group-errors";
 
 function requireAdmin(req: NextRequest) {
@@ -67,6 +66,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
           ? String(body.primaryVariantId).trim()
           : null,
       memberVariantIds,
+      actor: skuGroupActor(auth.session.userId, req),
     });
     return NextResponse.json({ group }, { status: 201 });
   } catch (error) {

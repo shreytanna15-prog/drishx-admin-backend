@@ -35,8 +35,7 @@ import {
 } from "@/app/lib/catalog/lens-product-service";
 import { formatPowerRangeCompact } from "@/app/lib/catalog/catalog-power-select-options";
 import {
-  powerWiseMatrixGroupKey,
-  powerWiseSheetAxis,
+  resolveStockSheet,
   buildPowerWiseProductName,
 } from "@/app/lib/catalog/power-wise-stock-core";
 
@@ -257,7 +256,11 @@ function serializeSession(
 
 export type CatalogStockCheckSessionDto = ReturnType<typeof serializeSession>;
 
-async function loadSheetProductSeed(productId: string, seedVariantId: string) {
+async function loadSheetProductSeed(
+  productId: string,
+  seedVariantId: string,
+  groupKey?: string | null
+) {
   let product;
   try {
     product = await getLensProduct(productId);
@@ -277,17 +280,20 @@ async function loadSheetProductSeed(productId: string, seedVariantId: string) {
     );
   }
 
+  const sheet = resolveStockSheet(product.variants, seed, groupKey);
   const meta = {
     productId: product.id,
     seedVariantId: seed.id,
-    groupKey: powerWiseMatrixGroupKey(seed),
-    axis: powerWiseSheetAxis(seed),
-    rangeLabel: formatPowerRangeCompact(
-      Number(seed.sphMin),
-      Number(seed.sphMax),
-      Number(seed.cylMin),
-      Number(seed.cylMax)
-    ),
+    groupKey: sheet.groupKey,
+    axis: sheet.axis,
+    rangeLabel:
+      sheet.skuGroupLabel ||
+      formatPowerRangeCompact(
+        Number(seed.sphMin),
+        Number(seed.sphMax),
+        Number(seed.cylMin),
+        Number(seed.cylMax)
+      ),
     productName: buildPowerWiseProductName([
       product.family.name,
       product.base.name,
@@ -300,13 +306,14 @@ async function loadSheetProductSeed(productId: string, seedVariantId: string) {
     ]),
   };
 
-  return { product, seed, meta };
+  return { product, seed, meta, sheetVariants: sheet.variants };
 }
 
 /** Human-readable sheet labels (no leaf requirement). */
 export async function resolveSheetDisplayMeta(
   productId: string,
-  seedVariantId: string
+  seedVariantId: string,
+  groupKey?: string | null
 ): Promise<{
   productId: string;
   seedVariantId: string;
@@ -315,17 +322,30 @@ export async function resolveSheetDisplayMeta(
   rangeLabel: string;
   productName: string;
 }> {
-  const { meta } = await loadSheetProductSeed(productId, seedVariantId);
+  const { meta } = await loadSheetProductSeed(productId, seedVariantId, groupKey);
   return meta;
 }
 
-async function sheetDisplayForSession(
-  productId: string | null,
-  seedVariantId: string | null
-): Promise<SheetDisplayMeta> {
-  if (!productId || !seedVariantId) return EMPTY_SHEET_DISPLAY;
+type SessionSheetRef = {
+  productId: string | null;
+  seedVariantId: string | null;
+  groupKey: string | null;
+};
+
+function sessionSheetKey(row: SessionSheetRef): string {
+  return row.productId && row.seedVariantId
+    ? `${row.productId}:${row.seedVariantId}:${row.groupKey ?? ""}`
+    : "";
+}
+
+async function sheetDisplayForSession(row: SessionSheetRef): Promise<SheetDisplayMeta> {
+  if (!row.productId || !row.seedVariantId) return EMPTY_SHEET_DISPLAY;
   try {
-    const meta = await resolveSheetDisplayMeta(productId, seedVariantId);
+    const meta = await resolveSheetDisplayMeta(
+      row.productId,
+      row.seedVariantId,
+      row.groupKey
+    );
     return {
       productName: meta.productName,
       rangeLabel: meta.rangeLabel,
@@ -337,23 +357,17 @@ async function sheetDisplayForSession(
 }
 
 async function sheetDisplayMapForSessions(
-  rows: Array<{ productId: string | null; seedVariantId: string | null }>
+  rows: SessionSheetRef[]
 ): Promise<Map<string, SheetDisplayMeta>> {
   const map = new Map<string, SheetDisplayMeta>();
-  const unique = new Map<string, { productId: string; seedVariantId: string }>();
+  const unique = new Map<string, SessionSheetRef>();
   for (const row of rows) {
-    if (!row.productId || !row.seedVariantId) continue;
-    const key = `${row.productId}:${row.seedVariantId}`;
-    if (!unique.has(key)) {
-      unique.set(key, {
-        productId: row.productId,
-        seedVariantId: row.seedVariantId,
-      });
-    }
+    const key = sessionSheetKey(row);
+    if (key && !unique.has(key)) unique.set(key, row);
   }
   await Promise.all(
-    [...unique.entries()].map(async ([key, pair]) => {
-      map.set(key, await sheetDisplayForSession(pair.productId, pair.seedVariantId));
+    [...unique.entries()].map(async ([key, row]) => {
+      map.set(key, await sheetDisplayForSession(row));
     })
   );
   return map;
@@ -363,7 +377,7 @@ async function toSessionDto(
   row: Parameters<typeof serializeSession>[0],
   opts: { includeSystemQty: boolean }
 ): Promise<CatalogStockCheckSessionDto> {
-  const display = await sheetDisplayForSession(row.productId, row.seedVariantId);
+  const display = await sheetDisplayForSession(row);
   return serializeSession(row, { ...opts, display });
 }
 
@@ -373,10 +387,7 @@ async function toSessionDtos(
 ): Promise<CatalogStockCheckSessionDto[]> {
   const displayMap = await sheetDisplayMapForSessions(rows);
   return rows.map((row) => {
-    const key =
-      row.productId && row.seedVariantId
-        ? `${row.productId}:${row.seedVariantId}`
-        : "";
+    const key = sessionSheetKey(row);
     return serializeSession(row, {
       ...opts,
       display: key ? displayMap.get(key) : EMPTY_SHEET_DISPLAY,
@@ -473,10 +484,9 @@ export async function resolveSheetPowerIds(
   productName: string;
   powerIds: string[];
 }> {
-  const { product, meta } = await loadSheetProductSeed(productId, seedVariantId);
-
-  const sheetVariants = product.variants.filter(
-    (v) => powerWiseMatrixGroupKey(v) === meta.groupKey
+  const { meta, sheetVariants } = await loadSheetProductSeed(
+    productId,
+    seedVariantId
   );
   const sheetVariantIds = sheetVariants.map((v) => v.id);
   const powerRows = await prisma.lensProductPower.findMany({

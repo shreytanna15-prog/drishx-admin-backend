@@ -390,7 +390,7 @@ function OrderDetailPageContent() {
                       className="border-(--brand-card-border)"
                     >
                       <TableCell className="text-(--brand-text)">
-                        {formatWholesaleLinePower(line)}
+                        {line.productSkuGroupLabel?.trim() || formatWholesaleLinePower(line)}
                         {line.needsProcurement ? (
                           <div className="mt-0.5 text-xs text-[#60a5fa]">
                             Needs procurement

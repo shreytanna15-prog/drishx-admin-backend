@@ -7,6 +7,7 @@ import { prisma } from "@/app/lib/prisma";
 import { computeCatalogReservation } from "./catalog-order-reservation-core";
 import { CatalogOrderStockError, lockCatalogOrderPower, recordCatalogReservation } from "./catalog-order-stock";
 import { getCatalogReservedForPowers } from "./catalog-stock-position";
+import { resolveOrderSkuGroupSnapshots } from "./product-sku-group-order-snapshot";
 import { orderTotalFromPairPrice } from "@/app/lib/lens-pricing";
 import { resolveCustomerPricingTier, buildOrderTierSnapshot } from "@/app/lib/finance/pricing-tier";
 import { roundMoney } from "@/app/lib/finance/tax-calc";
@@ -101,6 +102,7 @@ export async function placeCatalogWholesaleBatch(input: {
       leaves.set(id, await lockCatalogOrderPower(tx, id));
     }
     const committed = await getCatalogReservedForPowers(ids, tx);
+    const skuGroups = await resolveOrderSkuGroupSnapshots(ids, tx);
 
     const lines = input.rows.map((row) => {
       const leaf = leaves.get(row.lensProductPowerId!)!;
@@ -113,7 +115,8 @@ export async function placeCatalogWholesaleBatch(input: {
       if (!lensType) {
         throw new CatalogOrderStockError("Unsupported catalog family.", 400, "FAMILY_UNSUPPORTED");
       }
-      const price = Number(leaf.lensProductVariant.sellingPrice);
+      const skuGroup = skuGroups.get(leaf.id) ?? null;
+      const price = skuGroup?.listPairPrice ?? Number(leaf.lensProductVariant.sellingPrice);
       if (!(price > 0)) {
         throw new CatalogOrderStockError("Catalog power is not priced.", 400, "POWER_NOT_PRICED");
       }
@@ -137,7 +140,7 @@ export async function placeCatalogWholesaleBatch(input: {
         throw err;
       }
       const amount = orderTotalFromPairPrice(price, row.quantity);
-      return { row, leaf, lensType, price, amount, reservation };
+      return { row, leaf, lensType, price, amount, reservation, skuGroup };
     });
 
     const totalAmount = lines.reduce((sum, line) => sum + line.amount, 0);
@@ -193,8 +196,10 @@ export async function placeCatalogWholesaleBatch(input: {
     });
 
     await tx.wholesaleOrderLineItem.createMany({
-      data: lines.map(({ row, leaf, price, amount, reservation }) => ({
+      data: lines.map(({ row, leaf, price, amount, reservation, skuGroup }) => ({
         orderId: order.id, powerKey: row.cartLineKey, lensProductPowerId: leaf.id,
+        productSkuGroupId: skuGroup?.productSkuGroupId ?? null,
+        productSkuGroupLabel: skuGroup?.productSkuGroupLabel ?? null,
         quantity: row.quantity, reservedQuantity: reservation.reservedQuantity,
         pickedQuantity: 0, unitPrice: price, totalAmount: amount,
         sph: leaf.sph, cyl: leaf.cyl, axis: leaf.lensProductVariant.axis,

@@ -33,7 +33,7 @@ import {
   encodeStockLeafKey,
   normalizeStockPower,
 } from "@/app/lib/catalog/lens-product-stock-core";
-import { powerWiseMatrixGroupKey } from "@/app/lib/catalog/power-wise-stock-core";
+import { resolveStockSheet } from "@/app/lib/catalog/power-wise-stock-core";
 
 export {
   chunkArray,
@@ -98,9 +98,9 @@ export async function listAllowedSheetLeafKeys(
     );
   }
 
-  const groupKey = powerWiseMatrixGroupKey(seed);
-  const sheetVariants = product.variants.filter(
-    (v) => powerWiseMatrixGroupKey(v) === groupKey
+  const { groupKey, variants: sheetVariants } = resolveStockSheet(
+    product.variants,
+    seed
   );
   const sheetVariantIds = sheetVariants.map((v) => v.id);
   const sheetVariantIdSet = new Set(sheetVariantIds);
@@ -123,6 +123,8 @@ export async function listAllowedSheetLeafKeys(
         eye: v.eye,
         addition: v.addition,
         addMin: v.addMin,
+        skuGroupId: v.skuGroupId,
+        skuGroupLabel: v.skuGroupLabel,
       }))
     ),
     family,

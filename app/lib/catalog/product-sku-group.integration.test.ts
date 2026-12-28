@@ -31,16 +31,60 @@ let variantCId: string | null = null;
 let variantDId: string | null = null;
 let rangeASph = 20;
 let rangeACyl = 0;
+let adminId = "";
+let customerId = "";
+const createdOrderIds: string[] = [];
+const createdSessionIds: string[] = [];
+const extraGroupIds: string[] = [];
+
+function hasCode(code: string) {
+  return (err: unknown) => (err as { code?: string }).code === code;
+}
+
+async function deleteOrder(orderId: string) {
+  const { prisma } = await import("@/app/lib/prisma");
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: { transactionId: true, invoice: { select: { id: true } } },
+  });
+  if (!order) return;
+  if (order.invoice) {
+    const invoiceId = order.invoice.id;
+    await prisma.journalEntry.deleteMany({ where: { sourceType: "INVOICE", sourceId: invoiceId } });
+    await prisma.customerLedgerEntry.deleteMany({ where: { invoiceId } });
+    await prisma.invoice.delete({ where: { id: invoiceId } });
+  }
+  await prisma.notification.deleteMany({ where: { orderId } });
+  await prisma.stockMovement.deleteMany({ where: { orderId } });
+  await prisma.procurementRequest.deleteMany({ where: { orderId } });
+  await prisma.loyaltyTransaction.deleteMany({ where: { orderId } });
+  await prisma.auditEvent.deleteMany({ where: { entityId: orderId } });
+  await prisma.order.delete({ where: { id: orderId } });
+  if (order.transactionId) {
+    await prisma.ledgerEntry.deleteMany({ where: { transactionId: order.transactionId } });
+    await prisma.transaction.delete({ where: { id: order.transactionId } });
+  }
+}
 
 describe("product sku group integration", { skip: !RUN }, () => {
   before(async () => {
     process.env.PRODUCT_SKU_GROUPING = "1";
     const { prisma } = await import("@/app/lib/prisma");
 
+    const admin =
+      (await prisma.user.findFirst({ where: { email: "test-smoke-admin@drishx.local" } })) ??
+      (await prisma.user.findFirstOrThrow({ where: { role: "ADMIN" } }));
+    const customer =
+      (await prisma.user.findFirst({ where: { email: "test-smoke-customer@drishx.local" } })) ??
+      (await prisma.user.findFirstOrThrow({ where: { role: "CUSTOMER" } }));
+    adminId = admin.id;
+    customerId = customer.id;
+
     const product = await prisma.lensProduct.findFirst({
       where: {
         isActive: true,
         family: { code: "SV" },
+        skuGroups: { none: {} },
       },
       select: { id: true },
     });
@@ -232,6 +276,10 @@ describe("product sku group integration", { skip: !RUN }, () => {
 
   after(async () => {
     const { prisma } = await import("@/app/lib/prisma");
+    for (const id of createdOrderIds) await deleteOrder(id).catch(console.error);
+    await prisma.catalogStockCheckSession.deleteMany({ where: { id: { in: createdSessionIds } } });
+    await prisma.cartReservation.deleteMany({ where: { cartLineKey: { startsWith: TAG } } });
+    await prisma.productSkuGroup.deleteMany({ where: { id: { in: extraGroupIds } } });
     if (productId) {
       await prisma.productSkuGroup.deleteMany({ where: { productId } }).catch(() => {});
     }
@@ -430,6 +478,11 @@ describe("product sku group integration", { skip: !RUN }, () => {
     assert.equal(oneActive.mode, "grouped");
 
     await activateProductSkuGroupById(groupB.id);
+    const sell = await getProductPowerPicker(productId!, { view: "sell" });
+    assert.equal(sell.mode, "sell");
+    if (sell.mode === "sell") {
+      assert.equal(sell.products.filter((p) => p.kind === "group").length, 2);
+    }
     const cards = await getProductPowerPicker(productId!);
     assert.equal(cards.mode, "cards");
     if (cards.mode === "cards") {
@@ -460,5 +513,393 @@ describe("product sku group integration", { skip: !RUN }, () => {
     await deactivateProductSkuGroupById(groupB.id);
     await deleteProductSkuGroupById(groupA.id);
     await deleteProductSkuGroupById(groupB.id);
+  });
+
+  async function activeGroup(name: string | null = `${TAG} sell`) {
+    await clearProductGroups();
+    const { createProductSkuGroup, activateProductSkuGroupById } = await import(
+      "./product-sku-group-crud"
+    );
+    const draft = await createProductSkuGroup({
+      productId: productId!,
+      name,
+      sellingPrice: 170,
+      memberVariantIds: [variantAId!, variantBId!],
+    });
+    return activateProductSkuGroupById(draft.id, { actorUserId: adminId });
+  }
+
+  async function powerOf(variantId: string) {
+    const { prisma } = await import("@/app/lib/prisma");
+    return prisma.lensProductPower.findFirstOrThrow({
+      where: { lensProductVariantId: variantId },
+    });
+  }
+
+  it("sell picker lists the group and leftovers, and resolve accepts rangeKey", async () => {
+    const group = await activeGroup(null);
+    assert.equal(group.name, null);
+    assert.equal(group.label, group.generatedName);
+    const { getProductPowerPicker } = await import("./product-sku-group-picker");
+    const { resolveGroupedPowerSelection } = await import("./product-sku-group-resolve");
+    const { prisma } = await import("@/app/lib/prisma");
+    const c = await prisma.lensProductVariant.findUniqueOrThrow({ where: { id: variantCId! } });
+    const rangeKey = `${c.powerRangeId}|none`;
+
+    const picker = await getProductPowerPicker(productId!, { view: "sell", rangeKey });
+    assert.equal(picker.mode, "sell");
+    if (picker.mode !== "sell") return;
+    assert.equal(picker.products.filter((p) => p.kind === "group").length, 1);
+    const range = picker.products.find((p) => p.rangeKey === rangeKey);
+    assert.ok(range?.sphValues?.length);
+
+    const grouped = await resolveGroupedPowerSelection({
+      productId: productId!,
+      groupId: group.id,
+      sph: rangeASph,
+      cyl: rangeACyl,
+    });
+    assert.equal(grouped.name, group.label);
+    assert.equal(grouped.skuCode, `${TAG}-A`);
+
+    const leftover = await resolveGroupedPowerSelection({
+      productId: productId!,
+      rangeKey,
+      sph: Number(c.sphMin),
+      cyl: Number(c.cylMin),
+    });
+    assert.equal(leftover.groupId, null);
+    assert.equal(leftover.variantId, variantCId);
+    await clearProductGroups();
+  });
+
+  it("rejects cross-group overlap", async () => {
+    const { prisma } = await import("@/app/lib/prisma");
+    const { createProductSkuGroup, activateProductSkuGroupById } = await import(
+      "./product-sku-group-crud"
+    );
+    await activeGroup();
+    const bounds = { sphMin: rangeASph, sphMax: rangeASph + 0.25, cylMin: 0, cylMax: 0 };
+    let range = await prisma.lensPowerRange.findFirst({ where: bounds });
+    if (!range) {
+      range = await prisma.lensPowerRange.create({
+        data: { ...bounds, isActive: true, sortOrder: 9900 },
+      });
+      createdRangeIds.push(range.id);
+    }
+    const overlap = await prisma.lensProductVariant.create({
+      data: {
+        productId: productId!,
+        powerRangeId: range.id,
+        skuCode: `${TAG}-X`,
+        name: `${TAG} X`,
+        ...bounds,
+        purchasePrice: 100,
+        sellingPrice: 190,
+      },
+    });
+    createdVariantIds.push(overlap.id);
+    try {
+      const other = await createProductSkuGroup({
+        productId: productId!,
+        name: `${TAG} overlap`,
+        sellingPrice: 190,
+        memberVariantIds: [overlap.id, variantCId!],
+      });
+      await assert.rejects(
+        () => activateProductSkuGroupById(other.id),
+        hasCode("CROSS_GROUP_COLLISION")
+      );
+    } finally {
+      await clearProductGroups();
+      await prisma.lensProductVariant.delete({ where: { id: overlap.id } });
+    }
+  });
+
+  it("add range inherits the card prices and joins its group", async () => {
+    const { prisma } = await import("@/app/lib/prisma");
+    const { addLensProductVariants } = await import("./lens-product-service");
+    const { createProductSkuGroup, activateProductSkuGroupById, getProductSkuGroupById } =
+      await import("./product-sku-group-crud");
+    const parent = await prisma.lensProduct.findFirst({
+      where: {
+        isActive: true,
+        family: { supportsAdd: true, supportsEye: false },
+        skuGroups: { none: {} },
+      },
+      select: { id: true, variants: { select: { powerRangeId: true } } },
+    });
+    assert.ok(parent, "need an ADD-capable product without groups");
+    const additions = await prisma.lensAddition.findMany({
+      where: { isActive: true },
+      orderBy: { value: "asc" },
+      take: 2,
+    });
+    assert.equal(additions.length, 2);
+    const used = new Set(parent.variants.map((v) => v.powerRangeId));
+    const ranges = (
+      await prisma.lensPowerRange.findMany({
+        where: { isActive: true, cylMin: 0, cylMax: 0, sphMin: { gte: 20 } },
+        orderBy: { sphMin: "asc" },
+      })
+    ).filter((r) => !used.has(r.id) && Number(r.sphMin) === Number(r.sphMax));
+    assert.ok(ranges.length >= 3);
+    const [r1, r2, r3] = ranges;
+    const rangeIds = [r1!.id, r2!.id, r3!.id];
+    try {
+      await addLensProductVariants({
+        productId: parent.id,
+        powerRangeIds: [r1!.id, r2!.id],
+        additionIds: [additions[0]!.id],
+        purchasePrice: 100,
+        sellingPrice: 150,
+        actorUserId: adminId,
+      });
+      const first = await prisma.lensProductVariant.findMany({
+        where: { productId: parent.id, powerRangeId: { in: rangeIds } },
+      });
+      const draft = await createProductSkuGroup({
+        productId: parent.id,
+        name: `${TAG} add`,
+        sellingPrice: 150,
+        memberVariantIds: first.map((v) => v.id),
+      });
+      extraGroupIds.push(draft.id);
+      await activateProductSkuGroupById(draft.id);
+
+      await addLensProductVariants({
+        productId: parent.id,
+        powerRangeIds: [r1!.id, r3!.id],
+        additionIds: [additions[1]!.id],
+        purchasePrice: 120,
+        sellingPrice: 200,
+        actorUserId: adminId,
+      });
+      const rows = await prisma.lensProductVariant.findMany({
+        where: { productId: parent.id, additionId: additions[1]!.id, powerRangeId: { in: rangeIds } },
+      });
+      const inherited = rows.find((v) => v.powerRangeId === r1!.id)!;
+      const fresh = rows.find((v) => v.powerRangeId === r3!.id)!;
+      assert.equal(Number(inherited.purchasePrice), 100);
+      assert.equal(Number(inherited.sellingPrice), 150);
+      assert.equal(Number(fresh.sellingPrice), 200);
+      const group = await getProductSkuGroupById(draft.id);
+      assert.ok(group!.members.some((m) => m.variantId === inherited.id));
+      assert.ok(!group!.members.some((m) => m.variantId === fresh.id));
+    } finally {
+      await prisma.productSkuGroup.deleteMany({ where: { id: { in: extraGroupIds } } });
+      await prisma.lensProductVariant.deleteMany({
+        where: { productId: parent.id, powerRangeId: { in: rangeIds } },
+      });
+    }
+  });
+
+  it("intake locks the group selling price and rejects conflicting card prices", async () => {
+    const { prisma } = await import("@/app/lib/prisma");
+    const { applyIntakeRangeCardPrices } = await import("./range-card-write");
+    await activeGroup();
+    const apply = (lines: Parameters<typeof applyIntakeRangeCardPrices>[1]) =>
+      prisma.$transaction((tx) => applyIntakeRangeCardPrices(tx, lines, adminId), {
+        maxWait: 10_000,
+        timeout: 30_000,
+      });
+    try {
+      await assert.rejects(
+        () => apply([{ variantId: variantAId!, purchasePrice: 110, sellingPrice: 175 }]),
+        hasCode("ACTIVE_GROUP_LOCK")
+      );
+      await assert.rejects(
+        () =>
+          apply([
+            { variantId: variantCId!, purchasePrice: 100, sellingPrice: 190 },
+            { variantId: variantCId!, purchasePrice: 105, sellingPrice: 190 },
+          ]),
+        hasCode("CONFLICTING_RANGE_PRICE")
+      );
+      await apply([{ variantId: variantAId!, purchasePrice: 110, sellingPrice: 170 }]);
+      const a = await prisma.lensProductVariant.findUniqueOrThrow({ where: { id: variantAId! } });
+      assert.equal(Number(a.purchasePrice), 110);
+    } finally {
+      await prisma.lensProductVariant.update({
+        where: { id: variantAId! },
+        data: { purchasePrice: 100 },
+      });
+      await clearProductGroups();
+    }
+  });
+
+  it("group price update reprices every member and audits", async () => {
+    const { prisma } = await import("@/app/lib/prisma");
+    const { updateProductSkuGroupPrice } = await import("./product-sku-group-crud");
+    const group = await activeGroup();
+    try {
+      const updated = await updateProductSkuGroupPrice(group.id, 180, { actorUserId: adminId });
+      assert.equal(updated.sellingPrice, 180);
+      const members = await prisma.lensProductVariant.findMany({
+        where: { id: { in: [variantAId!, variantBId!] } },
+      });
+      assert.ok(members.every((m) => Number(m.sellingPrice) === 180));
+      const audits = await prisma.auditEvent.count({ where: { entityId: group.id } });
+      assert.ok(audits >= 2);
+    } finally {
+      await clearProductGroups();
+      await prisma.lensProductVariant.updateMany({
+        where: { id: { in: [variantAId!, variantBId!] } },
+        data: { sellingPrice: 170 },
+      });
+    }
+  });
+
+  it("cart and wholesale carry the group label and price", async () => {
+    const { prisma } = await import("@/app/lib/prisma");
+    const { bulkUpsertCartReservations, mapReservationToCartItem } = await import(
+      "@/app/lib/cart-reservations"
+    );
+    const { loadSkuGroupIdentityByPower } = await import("./product-sku-group-identity");
+    const { placeCatalogWholesaleBatch } = await import("./place-catalog-wholesale-batch");
+    const { placeCatalogOrder } = await import("./place-catalog-order");
+    const group = await activeGroup();
+    const [a, c] = await Promise.all([powerOf(variantAId!), powerOf(variantCId!)]);
+    await prisma.lensProductPower.updateMany({
+      where: { id: { in: [a.id, c.id] } },
+      data: { quantity: 10 },
+    });
+    try {
+      const rows = await bulkUpsertCartReservations(
+        [a, c].map((p) => ({
+          userId: customerId,
+          lensType: "SINGLE_VISION" as const,
+          cartLineKey: `${TAG}-${p.id}`,
+          quantity: 2,
+          unitPrice: 1,
+          lineType: "WHOLESALE" as const,
+          lensProductPowerId: p.id,
+          item: "stale",
+        }))
+      );
+      const identities = await loadSkuGroupIdentityByPower([a.id, c.id]);
+      const groupedRow = rows.find((r) => r.lensProductPowerId === a.id)!;
+      const cart = mapReservationToCartItem(groupedRow, 10, identities.get(a.id));
+      assert.equal(cart.skuGroupId, group.id);
+      assert.equal(cart.skuGroupLabel, group.label);
+      assert.equal(cart.item, group.label);
+      assert.equal(cart.price, 170);
+      assert.equal(identities.get(c.id), undefined);
+
+      const batch = await placeCatalogWholesaleBatch({
+        rows,
+        productId: productId!,
+        customerId,
+        actorId: adminId,
+        actorRole: "ADMIN",
+        live: true,
+        notes: TAG,
+      });
+      createdOrderIds.push(batch.order.id);
+      const lines = await prisma.wholesaleOrderLineItem.findMany({
+        where: { orderId: batch.order.id },
+      });
+      const groupedLine = lines.find((l) => l.lensProductPowerId === a.id)!;
+      const plainLine = lines.find((l) => l.lensProductPowerId === c.id)!;
+      assert.equal(groupedLine.productSkuGroupId, group.id);
+      assert.ok(groupedLine.productSkuGroupLabel?.startsWith(group.label));
+      assert.equal(Number(groupedLine.unitPrice), 170);
+      assert.equal(plainLine.productSkuGroupId, null);
+      const invoiceLines = await prisma.invoiceLine.findMany({
+        where: { invoice: { orderId: batch.order.id } },
+      });
+      assert.ok(invoiceLines.some((l) => l.description === groupedLine.productSkuGroupLabel));
+
+      const single = await placeCatalogOrder({
+        powerId: a.id,
+        quantity: 2,
+        live: true,
+        customerId,
+        actorId: adminId,
+        actorRole: "ADMIN",
+        lineType: "WHOLESALE",
+        notes: TAG,
+      });
+      createdOrderIds.push(single.order.id);
+      const line = await prisma.wholesaleOrderLineItem.findFirstOrThrow({
+        where: { orderId: single.order.id },
+      });
+      assert.equal(line.productSkuGroupId, group.id);
+      assert.equal(Number(line.unitPrice), 170);
+    } finally {
+      while (createdOrderIds.length) await deleteOrder(createdOrderIds.pop()!);
+      await prisma.cartReservation.deleteMany({ where: { cartLineKey: { startsWith: TAG } } });
+      await clearProductGroups();
+    }
+  });
+
+  it("stock check freezes the whole group and blocks group changes", async () => {
+    const { prisma } = await import("@/app/lib/prisma");
+    const { startCatalogStockCheck, cancelCatalogStockCheck } = await import(
+      "./catalog-stock-check"
+    );
+    const { listPowerWiseVariants, getPowerWiseVariantMatrix } = await import(
+      "./power-wise-stock"
+    );
+    const { powerWiseMatrixGroupKey } = await import("./power-wise-stock-core");
+    const { deactivateProductSkuGroupById } = await import("./product-sku-group-crud");
+    const group = await activeGroup();
+    const actor = { actorType: "HUMAN" as const, actorUserId: adminId };
+    try {
+      const list = await listPowerWiseVariants(productId!);
+      const rows = list.variants.filter((v) => v.skuGroupId === group.id);
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0]!.variantCount, 2);
+
+      const matrix = await getPowerWiseVariantMatrix(productId!, variantBId!);
+      assert.equal(matrix.groupKey, `sku-group:${group.id}`);
+      assert.equal(matrix.matrix.sheets.length, 1);
+      assert.equal(matrix.matrix.sheets[0]!.title, group.label);
+
+      const session = await startCatalogStockCheck({
+        productId: productId!,
+        seedVariantId: variantAId!,
+        notes: TAG,
+        actor,
+      });
+      createdSessionIds.push(session.id);
+      assert.equal(session.groupKey, `sku-group:${group.id}`);
+      assert.equal(session.lines.length, 2);
+      await assert.rejects(
+        () => deactivateProductSkuGroupById(group.id),
+        hasCode("STOCK_CHECK_OPEN")
+      );
+      await cancelCatalogStockCheck({ sessionId: session.id, actor });
+
+      // An older range-level session still opens on its original range.
+      const b = await prisma.lensProductVariant.findUniqueOrThrow({ where: { id: variantBId! } });
+      const legacyKey = powerWiseMatrixGroupKey({
+        sphMin: Number(b.sphMin),
+        sphMax: Number(b.sphMax),
+        cylMin: Number(b.cylMin),
+        cylMax: Number(b.cylMax),
+        axis: b.axis,
+      });
+      const legacy = await prisma.catalogStockCheckSession.create({
+        data: {
+          publicId: `${TAG}-legacy`,
+          productId: productId!,
+          groupKey: legacyKey,
+          seedVariantId: variantBId!,
+          startedById: adminId,
+        },
+      });
+      createdSessionIds.push(legacy.id);
+      const reopened = await getPowerWiseVariantMatrix(productId!, variantAId!, prisma, {
+        followOpenSession: true,
+      });
+      assert.equal(reopened.groupKey, legacyKey);
+      assert.deepEqual(reopened.variants.map((v) => v.id), [variantBId]);
+    } finally {
+      await prisma.catalogStockCheckSession.deleteMany({
+        where: { id: { in: createdSessionIds } },
+      });
+      await clearProductGroups();
+    }
   });
 });

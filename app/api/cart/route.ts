@@ -15,6 +15,11 @@ import {
 } from "../../lib/cart-reservations";
 import { prisma } from "../../lib/prisma";
 import { assertLegacySelfServeAllowed } from "../../lib/catalog/catalog-order-feature-flags";
+import {
+  loadSkuGroupIdentityByPower,
+  loadSkuGroupIdentityByVariant,
+  type SkuGroupIdentity,
+} from "../../lib/catalog/product-sku-group-identity";
 
 const CART_SUPPORTED_LENS_TYPES: LensType[] = [
   LensType.SINGLE_VISION,
@@ -108,13 +113,32 @@ export async function GET(req: NextRequest) {
       ])
     );
 
+    const batchIds = new Map<string, string[]>();
+    for (const row of rows) {
+      const overrides = (row.wholesaleSpec as { powerIdOverrides?: Record<string, string> } | null)
+        ?.powerIdOverrides;
+      if (overrides && typeof overrides === "object") {
+        batchIds.set(row.id, [...new Set(Object.values(overrides))]);
+      }
+    }
+    const groupsByPower = await loadSkuGroupIdentityByPower([
+      ...powerIds,
+      ...[...batchIds.values()].flat(),
+    ]);
+
     const items = rows.map((row) => {
       const onHand = row.lensProductPowerId
         ? (onHandByPower.get(row.lensProductPowerId) ?? 0)
         : row.lensId
           ? (onHandByLens.get(lensOnHandKey(row.lensType, row.lensId)) ?? 0)
           : 0;
-      return mapReservationToCartItem(row, onHand);
+      const group = row.lensProductPowerId
+        ? groupsByPower.get(row.lensProductPowerId)
+        : undefined;
+      const batch = batchIds.get(row.id);
+      const uniform =
+        !batch || batch.every((id) => groupsByPower.get(id)?.id === group?.id);
+      return mapReservationToCartItem(row, onHand, uniform ? group : null);
     });
     return NextResponse.json({
       items,
@@ -161,6 +185,7 @@ export async function POST(req: NextRequest) {
     let item = typeof body?.item === "string" ? body.item : null;
     let lensTypeLabel = typeof body?.lensTypeLabel === "string" ? body.lensTypeLabel : null;
     let availableOnHand = 0;
+    let skuGroup: SkuGroupIdentity | null = null;
 
     if (powerId) {
       const leaf = await prisma.lensProductPower.findUnique({
@@ -207,9 +232,13 @@ export async function POST(req: NextRequest) {
       brand =
         leaf.lensProductVariant.product.base?.name?.trim() ||
         leaf.lensProductVariant.name;
-      item = leaf.lensProductVariant.name;
+      skuGroup =
+        (await loadSkuGroupIdentityByVariant([leaf.lensProductVariantId])).get(
+          leaf.lensProductVariantId
+        ) ?? null;
+      item = skuGroup?.label ?? leaf.lensProductVariant.name;
       lensTypeLabel = leaf.lensProductVariant.product.family.name;
-      unitPrice = Number(leaf.lensProductVariant.sellingPrice);
+      unitPrice = skuGroup?.sellingPrice ?? Number(leaf.lensProductVariant.sellingPrice);
       availableOnHand = Math.max(0, Number(leaf.quantity) - Number(leaf.blockedQty));
     }
 
@@ -285,7 +314,7 @@ export async function POST(req: NextRequest) {
       availableOnHand =
         onHandByLens.get(lensOnHandKey(lensType, row.lensId)) ?? 0;
     }
-    const itemPayload = mapReservationToCartItem(row, availableOnHand);
+    const itemPayload = mapReservationToCartItem(row, availableOnHand, skuGroup);
     return NextResponse.json({
       item: itemPayload,
       message: "Added to cart.",

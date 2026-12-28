@@ -24,6 +24,8 @@ import {
 } from "@/app/lib/admin-stock";
 import {
   fetchPowerWiseVariants,
+  findSheetSession,
+  powerWiseAxisLabel,
   type PowerWiseVariantRow,
 } from "@/app/lib/admin-power-wise-stock";
 import {
@@ -48,11 +50,7 @@ function sheetFrozen(
   productId: string,
   row: PowerWiseVariantRow
 ) {
-  return sessions.find(
-    (s) =>
-      s.productId === productId &&
-      (s.seedVariantId === row.id || s.groupKey === row.groupKey)
-  );
+  return findSheetSession(sessions, productId, row);
 }
 
 export default function StockChecksVariantsPage() {
@@ -213,7 +211,7 @@ export default function StockChecksVariantsPage() {
                 const frozen = sheetFrozen(activeSessions, productId, row);
                 const inCart = isInFreezeCart(productId, row.id);
                 return (
-                  <TableRow key={row.groupKey}>
+                  <TableRow key={row.groupKey} data-testid={row.skuGroupId ? "stock-group-row" : undefined}>
                     <TableCell className="font-medium">
                       <div className="flex flex-wrap items-center gap-2">
                         {row.rangeLabel}
@@ -229,7 +227,7 @@ export default function StockChecksVariantsPage() {
                         ) : null}
                       </div>
                     </TableCell>
-                    <TableCell>{row.axis ?? "—"}</TableCell>
+                    <TableCell>{powerWiseAxisLabel(row)}</TableCell>
                     <TableCell className="text-(--brand-text-muted)">
                       {formatAdditions(row.additions)}
                     </TableCell>
@@ -284,7 +282,7 @@ export default function StockChecksVariantsPage() {
                         )}
                         <Button asChild size="sm" variant="outline">
                           <Link
-                            href={`/inventory/stock-checks/${productId}/${row.id}`}
+                            href={`/inventory/stock-checks/${productId}/${frozen?.seedVariantId ?? row.id}`}
                           >
                             Open matrix
                             <ArrowRight className="size-3.5" />

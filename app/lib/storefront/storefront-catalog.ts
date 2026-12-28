@@ -7,6 +7,7 @@ import {
   StorefrontCardOverrideKind,
 } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
+import { countSellProductsByProduct } from "@/app/lib/catalog/product-sku-group-identity";
 import {
   normalizeFamilyCode,
   StorefrontCatalogError,
@@ -58,6 +59,7 @@ export type StorefrontMembershipItem = {
   baseCode: string;
   isActive: boolean;
   variantCount: number;
+  sellProductCount: number;
   familyCode: string;
   familyName: string;
   summary: string;
@@ -70,6 +72,7 @@ export type StorefrontPinCandidate = {
   baseCode: string;
   isActive: boolean;
   variantCount: number;
+  sellProductCount: number;
   familyCode: string;
   familyName: string;
   summary: string;
@@ -260,6 +263,7 @@ function serializeMembershipItem(
     baseCode: product.baseCode,
     isActive: product.isActive,
     variantCount: product._count.variants,
+    sellProductCount: 0,
     familyCode: product.family.code,
     familyName: product.family.name,
     summary: buildProductSummary(product),
@@ -553,6 +557,13 @@ export async function resolveStorefrontMembership(
         });
 
   const serializedCard = serializeCardRow(card, productCount);
+  const members = [...items, ...(excluded ?? [])];
+  const sellCounts = await countSellProductsByProduct(
+    members.map((item) => item.productId)
+  );
+  for (const item of members) {
+    item.sellProductCount = sellCounts.get(item.productId) ?? 0;
+  }
 
   return { card: serializedCard, items, excluded };
 }
@@ -875,11 +886,13 @@ export async function listPinCandidates(opts: {
     take: limit,
   });
 
+  const sellCounts = await countSellProductsByProduct(products.map((p) => p.id));
   return products.map((p) => ({
     productId: p.id,
     baseCode: p.baseCode,
     isActive: p.isActive,
     variantCount: p._count.variants,
+    sellProductCount: sellCounts.get(p.id) ?? 0,
     familyCode: p.family.code,
     familyName: p.family.name,
     summary: buildProductSummary(p),
@@ -919,6 +932,7 @@ export type StorefrontShopProduct = {
   coating: string | null;
   coatingName: string | null;
   variantCount: number;
+  sellProductCount: number;
   familyCode: string;
   familyName: string;
   source: StorefrontMembershipSource;
@@ -941,6 +955,7 @@ export async function listPublicStorefrontProducts(cardId: string): Promise<{
       coating: row.coatingName,
       coatingName: row.coatingName,
       variantCount: row.variantCount,
+      sellProductCount: row.sellProductCount,
       familyCode: row.familyCode,
       familyName: row.familyName,
       source: row.source,

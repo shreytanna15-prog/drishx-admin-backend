@@ -134,8 +134,7 @@ export async function placeCatalogOrder(input: {
     }
     // Single list-price rule (I-10): active group price if present, else variant price.
     // A group/variant price mismatch is data drift, not a dead order.
-    const skuGroupSnap = input.lineType === "WHOLESALE"
-      ? null : await resolveOrderSkuGroupSnapshot(leaf.id, tx);
+    const skuGroupSnap = await resolveOrderSkuGroupSnapshot(leaf.id, tx);
     const listPairPrice = skuGroupSnap?.listPairPrice ?? price;
     if (!(listPairPrice > 0)) {
       throw new CatalogOrderStockError("Catalog list price is invalid.", 409, "PRICE_CHANGED");
@@ -224,10 +223,12 @@ export async function placeCatalogOrder(input: {
           orderId: order.id,
           powerKey: input.powerKey?.trim() || leaf.id,
           lensProductPowerId: leaf.id,
+          productSkuGroupId: skuGroupSnap?.productSkuGroupId ?? null,
+          productSkuGroupLabel: skuGroupSnap?.productSkuGroupLabel ?? null,
           quantity: input.quantity,
           reservedQuantity,
-          unitPrice: price,
-          totalAmount: orderTotalFromPairPrice(price, input.quantity),
+          unitPrice: listPairPrice,
+          totalAmount: orderTotalFromPairPrice(listPairPrice, input.quantity),
           sph: leaf.sph,
           cyl: leaf.cyl,
           axis: leaf.lensProductVariant.axis,

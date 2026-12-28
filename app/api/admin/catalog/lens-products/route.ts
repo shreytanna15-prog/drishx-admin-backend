@@ -3,6 +3,7 @@ import { getSessionOrUnauthorized } from "../../../../lib/session-auth";
 import {
   createLensProduct,
   LensProductServiceError,
+  listCatalogSellProducts,
   listLensProducts,
   listLensProductVariants,
   previewLensProductVariants,
@@ -81,6 +82,14 @@ export async function GET(req: NextRequest) {
       page: Number(sp.get("page") ?? "1") || 1,
       limit: Number(sp.get("limit") ?? "20") || 20,
     };
+
+    if (view === "sell") {
+      const result = await listCatalogSellProducts({
+        ...common,
+        powerRangeId: sp.get("powerRangeId") ?? undefined,
+      });
+      return NextResponse.json({ ...result, view: "sell" });
+    }
 
     if (view === "grouped") {
       const result = await listLensProducts(common);

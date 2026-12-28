@@ -19,6 +19,18 @@ import {
 import { isProductSkuGroupingEnabled } from "./product-sku-group-feature-flags";
 import { pickerModeForActiveGroupCount } from "./product-sku-group-picker-mode";
 import { steppedRange } from "./lens-product-range";
+import {
+  skuGroupLabelFor,
+  skuGroupNameProductSelect,
+} from "./product-sku-group-identity";
+import { buildSellPicker, type SellPickerDto } from "./product-sku-group-sell-picker";
+
+export {
+  buildSellPicker,
+  type SellPickerDto,
+  type SellPickerProduct,
+  type SellPickerRangeOptions,
+} from "./product-sku-group-sell-picker";
 
 function num(d: { toNumber?: () => number } | number): number {
   return typeof d === "number" ? d : Number(d);
@@ -101,12 +113,7 @@ export type GroupedPickerDto =
     };
 
 const groupInclude = {
-  product: {
-    select: {
-      base: { select: { name: true } },
-      coating: { select: { name: true } },
-    },
-  },
+  product: { select: skuGroupNameProductSelect },
   members: {
     orderBy: { sortOrder: "asc" as const },
     include: {
@@ -154,13 +161,10 @@ function collapseMembersToRangeGrain<
 }
 
 function groupLabel(group: LoadedGroup): string {
-  return (
-    group.name?.trim() ||
-    [group.product.base?.name, group.product.coating?.name]
-      .map((p) => p?.trim())
-      .filter(Boolean)
-      .join(" ") ||
-    "Grouped product"
+  return skuGroupLabelFor(
+    group.name,
+    group.product,
+    group.members.map((m) => m.variant)
   );
 }
 
@@ -317,8 +321,9 @@ function leftoverRangeCards(
 }
 
 export async function getProductPowerPicker(
-  productId: string
-): Promise<GroupedPickerDto> {
+  productId: string,
+  options?: { view?: string | null; rangeKey?: string | null }
+): Promise<GroupedPickerDto | SellPickerDto> {
   const groupingEnabled = isProductSkuGroupingEnabled();
   if (!groupingEnabled) {
     return { groupingEnabled: false, mode: "legacy_list" };
@@ -333,6 +338,75 @@ export async function getProductPowerPicker(
   const mode = pickerModeForActiveGroupCount(groups.length);
   if (mode === "legacy_list") {
     return { groupingEnabled: true, mode: "legacy_list" };
+  }
+
+  if (options?.view === "sell") {
+    const variants = await prisma.lensProductVariant.findMany({
+      where: { productId, isActive: true },
+      include: { addition: { select: { code: true, value: true } } },
+    });
+    const product = groups[0]!.product;
+    const inputs: RangeCardVariantInput[] = variants.map((v) => ({
+      id: v.id,
+      productId: v.productId,
+      powerRangeId: v.powerRangeId,
+      axisId: v.axisId,
+      additionId: v.additionId,
+      skuCode: v.skuCode,
+      name: v.name,
+      sphMin: num(v.sphMin),
+      sphMax: num(v.sphMax),
+      cylMin: num(v.cylMin),
+      cylMax: num(v.cylMax),
+      axis: v.axis,
+      eye: v.eye,
+      purchasePrice: num(v.purchasePrice),
+      sellingPrice: num(v.sellingPrice),
+      isActive: v.isActive,
+      addition: v.addition
+        ? { code: v.addition.code, value: num(v.addition.value) }
+        : null,
+      product,
+    }));
+    const idsByCard = new Map<string, string[]>();
+    for (const v of inputs) {
+      const key = rangeCardKey(v.powerRangeId, v.axisId);
+      const list = idsByCard.get(key);
+      if (list) list.push(v.id);
+      else idsByCard.set(key, [v.id]);
+    }
+    const dto = buildSellPicker(
+      inputs,
+      groups.map((g) => ({
+        id: g.id,
+        productId: g.productId,
+        label: groupLabel(g),
+        sellingPrice: num(g.sellingPrice),
+        memberVariantIds: collapseMembersToRangeGrain(g.members).flatMap(
+          (m) =>
+            idsByCard.get(rangeCardKey(m.variant.powerRangeId, m.variant.axisId)) ??
+            []
+        ),
+      })),
+      options.rangeKey
+    );
+    const present = new Set(dto.products.map((p) => p.groupId));
+    const flagged = new Set(dto.degraded.map((d) => d.groupId));
+    for (const g of groups) {
+      if (!present.has(g.id) && !flagged.has(g.id)) {
+        dto.degraded.push({
+          reason: "INSUFFICIENT_MEMBERS",
+          productId: g.productId,
+          groupId: g.id,
+          label: groupLabel(g),
+          messages: ["Active group has fewer than 2 range cards."],
+        });
+      }
+    }
+    for (const d of dto.degraded) {
+      console.warn(`[sku-group-health] ${d.groupId} ${d.reason}; omitting from sell picker`);
+    }
+    return dto;
   }
 
   if (mode === "grouped") {

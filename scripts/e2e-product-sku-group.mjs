@@ -210,16 +210,17 @@ async function main() {
     }
     ok("activated");
 
-    const pickerRes = await fetch(
-      `${base}/api/storefront/products/${productId}/power-picker`,
-      { headers: { "X-Client": "web" } }
-    );
+    const pickerUrl = `${base}/api/storefront/products/${productId}/power-picker?view=sell`;
+    const pickerRes = await fetch(pickerUrl, { headers: { "X-Client": "web" } });
     const pickerBody = await json(pickerRes);
     if (!pickerRes.ok) fail(`picker ${pickerRes.status}`);
-    if (pickerBody.mode !== "grouped") {
-      fail(`expected grouped picker, got ${pickerBody.mode}`);
+    if (pickerBody.mode !== "sell") {
+      fail(`expected sell picker, got ${pickerBody.mode}`);
     }
-    ok("public picker is grouped");
+    const groupEntry = pickerBody.products.find((p) => p.groupId === groupId);
+    if (!groupEntry || groupEntry.kind !== "group") fail("sell picker missing group");
+    if (!groupEntry.sphValues?.length) fail("group entry missing sphValues");
+    ok("public picker lists the group in sell view");
 
     const groupRes = await fetch(
       `${base}/api/admin/catalog/sku-groups/${groupId}`,
@@ -237,6 +238,7 @@ async function main() {
     const leafVariant = variantsById.get(leaf.variantId);
     const resolveBodyPayload = {
       productId,
+      groupId,
       sph: leaf.sph,
       cyl: leaf.cyl,
     };
@@ -258,7 +260,52 @@ async function main() {
       fail(`resolve ${resolveRes.status}: ${JSON.stringify(resolveBody)}`);
     }
     if (!resolveBody.lensProductPowerId) fail("resolve missing lensProductPowerId");
+    if (resolveBody.groupId !== groupId) fail("resolve did not return groupId");
+    if (resolveBody.name !== groupEntry.label) fail("resolve name is not the group label");
+    if (!resolveBody.variantName || !resolveBody.skuCode) {
+      fail("resolve missing variantName or skuCode");
+    }
     ok(`resolved leaf ${resolveBody.lensProductPowerId}`);
+
+    const rangeEntry = pickerBody.products.find((p) => p.kind === "range");
+    if (rangeEntry) {
+      const rangeRes = await fetch(
+        `${pickerUrl}&rangeKey=${encodeURIComponent(rangeEntry.rangeKey)}`,
+        { headers: { "X-Client": "web" } }
+      );
+      const rangeBody = await json(rangeRes);
+      if (!rangeRes.ok) fail(`range picker ${rangeRes.status}`);
+      const loaded = rangeBody.products.find((p) => p.rangeKey === rangeEntry.rangeKey);
+      if (!loaded?.sphValues?.length) fail("range entry missing sphValues");
+      const sph = loaded.sphValues[0];
+      const cyl = loaded.allowedCylBySphByAxis[loaded.axisKeys[0]][sph.toFixed(2)][0];
+      const options = loaded.ranges[0];
+      const combo = options.combinations[0];
+      const rangeResolveRes = await fetch(
+        `${base}/api/catalog/powers/resolve-selection`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Client": "web" },
+          body: JSON.stringify({
+            productId,
+            rangeKey: loaded.rangeKey,
+            sph,
+            cyl,
+            ...(options.axis != null ? { axis: options.axis } : {}),
+            ...(combo.addition != null ? { addition: combo.addition } : {}),
+            ...(combo.eye ? { eye: combo.eye } : {}),
+          }),
+        }
+      );
+      const rangeResolved = await json(rangeResolveRes);
+      if (!rangeResolveRes.ok) {
+        fail(`range resolve ${rangeResolveRes.status}: ${JSON.stringify(rangeResolved)}`);
+      }
+      if (rangeResolved.groupId || rangeResolved.rangeKey !== loaded.rangeKey) {
+        fail("range resolve returned the wrong sell product");
+      }
+      ok(`resolved leftover range ${loaded.rangeKey}`);
+    }
 
     const deactRes = await fetch(
       `${base}/api/admin/catalog/sku-groups/${groupId}/deactivate`,
@@ -268,7 +315,7 @@ async function main() {
     ok("deactivated");
 
     const picker2 = await json(
-      await fetch(`${base}/api/storefront/products/${productId}/power-picker`, {
+      await fetch(pickerUrl, {
         headers: { "X-Client": "web" },
       })
     );

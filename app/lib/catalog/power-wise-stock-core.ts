@@ -48,6 +48,8 @@ export type PowerWiseVariantFilterable = {
   name: string;
   rangeLabel: string;
   axis: number | null;
+  axes?: number[];
+  memberSearch?: string;
   additions?: number[];
   eyes?: string[];
 };
@@ -69,6 +71,8 @@ export type PowerWiseUngroupedVariant = {
   totalReserved: number;
   totalAvailable: number;
   totalBlocked: number;
+  skuGroupId?: string | null;
+  skuGroupLabel?: string | null;
 };
 
 export type PowerWiseMatrixGroupRow = {
@@ -93,6 +97,11 @@ export type PowerWiseMatrixGroupRow = {
   totalReserved: number;
   totalAvailable: number;
   totalBlocked: number;
+  skuGroupId?: string;
+  skuGroupLabel?: string;
+  /** Every axis covered by a grouped row. */
+  axes?: number[];
+  memberSearch?: string;
 };
 
 /**
@@ -111,19 +120,84 @@ export function powerWiseMatrixGroupKey(input: {
   return `${shape}|${input.sphMin}|${input.sphMax}|${input.cylMin}|${input.cylMax}|axis:${axis ?? "none"}`;
 }
 
-/** Distinct Level 2 sheets (power range + axis) for a product’s variants. */
+export const SKU_GROUP_SHEET_PREFIX = "sku-group:";
+
+type StockSheetVariant = {
+  sphMin: number;
+  sphMax: number;
+  cylMin: number;
+  cylMax: number;
+  axis: number | null;
+  skuGroupId?: string | null;
+  skuGroupLabel?: string | null;
+};
+
+export function isSkuGroupSheetKey(key: string | null | undefined): boolean {
+  return Boolean(key?.startsWith(SKU_GROUP_SHEET_PREFIX));
+}
+
+/** Level 2 sheet key: one per active SKU group, otherwise range + axis. */
+export function stockSheetKey(variant: StockSheetVariant): string {
+  return variant.skuGroupId
+    ? `${SKU_GROUP_SHEET_PREFIX}${variant.skuGroupId}`
+    : powerWiseMatrixGroupKey(variant);
+}
+
+export function stockSheetAxes(variants: StockSheetVariant[]): number[] {
+  const axes = new Set<number>();
+  for (const v of variants) {
+    const axis = powerWiseSheetAxis(v);
+    if (axis != null) axes.add(axis);
+  }
+  return [...axes].toSorted((a, b) => a - b);
+}
+
+/**
+ * Resolve the stock sheet that owns `seed`.
+ * Pass `groupKey` to reopen a stored sheet, e.g. an older range-level session
+ * on a variant that has since been grouped.
+ */
+export function resolveStockSheet<T extends StockSheetVariant & { id: string }>(
+  variants: T[],
+  seed: T,
+  groupKey?: string | null
+): {
+  groupKey: string;
+  variants: T[];
+  skuGroupId: string | null;
+  skuGroupLabel: string | null;
+  axis: number | null;
+} {
+  const current = stockSheetKey(seed);
+  const rangeKey = powerWiseMatrixGroupKey(seed);
+  const key = groupKey === rangeKey ? rangeKey : current;
+  if (isSkuGroupSheetKey(key)) {
+    const members = variants.filter((v) => v.skuGroupId === seed.skuGroupId);
+    const axes = stockSheetAxes(members);
+    return {
+      groupKey: key,
+      variants: members,
+      skuGroupId: seed.skuGroupId ?? null,
+      skuGroupLabel: seed.skuGroupLabel ?? null,
+      axis: axes.length === 1 ? axes[0]! : null,
+    };
+  }
+  return {
+    groupKey: rangeKey,
+    variants: variants.filter((v) => powerWiseMatrixGroupKey(v) === rangeKey),
+    skuGroupId: null,
+    skuGroupLabel: null,
+    axis: powerWiseSheetAxis(seed),
+  };
+}
+
+/** Distinct Level 2 sheets (active groups once, then power range + axis). */
 export function countPowerWiseMatrixSheets(
-  variants: Array<{
-    sphMin: number;
-    sphMax: number;
-    cylMin: number;
-    cylMax: number;
-    axis: number | null;
-  }>
+  variants: StockSheetVariant[]
 ): number {
   const keys = new Set<string>();
   for (const variant of variants) {
-    keys.add(powerWiseMatrixGroupKey(variant));
+    keys.add(stockSheetKey(variant));
   }
   return keys.size;
 }
@@ -160,7 +234,7 @@ export function groupPowerWiseVariantsByMatrixSheet(
   >();
 
   for (const row of rows) {
-    const groupKey = powerWiseMatrixGroupKey(row);
+    const groupKey = stockSheetKey(row);
     const existing = groups.get(groupKey);
     if (existing) {
       existing.members.push(row);
@@ -202,6 +276,40 @@ export function groupPowerWiseVariantsByMatrixSheet(
       totalReserved += m.totalReserved;
       totalAvailable += m.totalAvailable;
       totalBlocked += m.totalBlocked;
+    }
+
+    if (primary.skuGroupId) {
+      const label = primary.skuGroupLabel || primary.rangeLabel;
+      const axes = stockSheetAxes(sorted);
+      out.push({
+        id: (sorted.find((m) => m.isActive) ?? primary).id,
+        groupKey,
+        skuCode: primary.skuCode,
+        name: label,
+        isActive: sorted.some((m) => m.isActive),
+        sphMin: Math.min(...sorted.map((m) => Math.min(m.sphMin, m.sphMax))),
+        sphMax: Math.max(...sorted.map((m) => Math.max(m.sphMin, m.sphMax))),
+        cylMin: Math.min(...sorted.map((m) => Math.min(m.cylMin, m.cylMax))),
+        cylMax: Math.max(...sorted.map((m) => Math.max(m.cylMin, m.cylMax))),
+        axis: axes.length === 1 ? axes[0]! : null,
+        rangeLabel: label,
+        additions,
+        eyes,
+        variantCount: sorted.length,
+        variantIds: sorted.map((m) => m.id),
+        totalOnHand,
+        totalReserved,
+        totalAvailable,
+        totalBlocked,
+        skuGroupId: primary.skuGroupId,
+        skuGroupLabel: label,
+        axes,
+        memberSearch: sorted
+          .flatMap((m) => [m.skuCode, m.rangeLabel])
+          .join(" ")
+          .toLowerCase(),
+      });
+      continue;
     }
 
     out.push({
@@ -327,6 +435,8 @@ export function filterPowerWiseVariants<T extends PowerWiseVariantFilterable>(
         row.skuCode.toLowerCase().includes(q) ||
         row.name.toLowerCase().includes(q) ||
         row.rangeLabel.toLowerCase().includes(q) ||
+        Boolean(row.memberSearch?.includes(q)) ||
+        Boolean(row.axes?.some((a) => String(a).includes(q))) ||
         addHay.includes(q) ||
         eyeHay.toLowerCase().includes(q) ||
         (row.axis != null && String(row.axis).includes(q))
@@ -336,7 +446,8 @@ export function filterPowerWiseVariants<T extends PowerWiseVariantFilterable>(
   if (filters.axis != null && Number.isFinite(filters.axis)) {
     out = out.filter(
       (row) =>
-        row.axis != null && Math.abs(row.axis - filters.axis!) < 1e-9
+        (row.axis != null && Math.abs(row.axis - filters.axis!) < 1e-9) ||
+        Boolean(row.axes?.some((a) => Math.abs(a - filters.axis!) < 1e-9))
     );
   }
   return out;

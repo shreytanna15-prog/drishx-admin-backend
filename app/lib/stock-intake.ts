@@ -2,6 +2,7 @@ import { prisma } from "./prisma";
 import { getLensQuantity, logStockDelta } from "./audit";
 import { recordProcurementReceipt } from "./procurement-requests";
 import { receiveCatalogStockLine } from "./catalog/catalog-stock-receive";
+import { applyIntakeRangeCardPrices } from "./catalog/range-card-write";
 import {
   ExpenseCategory,
   LedgerEntryType,
@@ -225,6 +226,11 @@ export async function processStockIntakeBatch(
       transaction: Awaited<ReturnType<typeof tx.transaction.create>>;
       lens: { id: string; quantity: number };
     }[] = [];
+    const cardPrices: Array<{
+      variantId: string;
+      purchasePrice: number;
+      sellingPrice: number;
+    }> = [];
 
     for (let index = 0; index < items.length; index++) {
       const item = items[index];
@@ -242,14 +248,11 @@ export async function processStockIntakeBatch(
           referenceId: reference,
           client: tx,
         });
-        // Keep the legacy intake's price-update parity on the catalog variant.
         if (Number.isFinite(item.sellingPrice) && item.sellingPrice > 0) {
-          await tx.lensProductVariant.update({
-            where: { id: received.variantId },
-            data: {
-              purchasePrice: item.costPrice,
-              sellingPrice: item.sellingPrice,
-            },
+          cardPrices.push({
+            variantId: received.variantId,
+            purchasePrice: item.costPrice,
+            sellingPrice: item.sellingPrice,
           });
         }
         updatedLens = { id: received.powerId, quantity: received.quantityAfter };
@@ -301,6 +304,8 @@ export async function processStockIntakeBatch(
 
       results.push({ transaction: newTransaction, lens: updatedLens });
     }
+
+    await applyIntakeRangeCardPrices(tx, cardPrices, userId);
 
     return {
       batchReference: batchRef,

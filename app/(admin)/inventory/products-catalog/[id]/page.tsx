@@ -24,6 +24,8 @@ import { CatalogMatrixPanel } from "@/components/catalog/catalog-matrix-panel";
 import { ProductSkuGroupSection } from "@/components/catalog/product-sku-group-section";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { serializedVariantToRangeInput } from "@/app/lib/catalog/catalog-range-card";
+import { collapseToSellProducts } from "@/app/lib/catalog/catalog-sell-product";
 import { useGetLensProduct } from "@/app/lib/modules/lens-catalog/query/use-get-lens-product";
 import { useGetLensProductMatrixStock } from "@/app/lib/modules/lens-catalog/query/use-get-lens-product-matrix-stock";
 
@@ -122,10 +124,23 @@ function LensProductParentHub() {
     );
   }
 
+  const skuGroups = product.skuGroups ?? [];
+  const ungroupedRanges =
+    skuGroups.length > 0
+      ? collapseToSellProducts(
+          product.variants.map(serializedVariantToRangeInput),
+          skuGroups
+        ).filter((p) => p.kind === "range").length
+      : 0;
+
   return (
     <AdminPage
       title={product.attributeSummary}
-      subtitle={`Parent · ${product.rangeCount ?? product.variantCount} range(s)`}
+      subtitle={
+        skuGroups.length > 0
+          ? `Parent · ${skuGroups.length} group(s) · ${ungroupedRanges} ungrouped range(s)`
+          : `Parent · ${product.rangeCount ?? product.variantCount} range(s)`
+      }
     >
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Button asChild variant="ghost" className="h-9 gap-1.5 px-2">
@@ -171,7 +186,7 @@ function LensProductParentHub() {
       {tab === "overview" ? <CatalogParentOverview product={product} /> : null}
 
       {tab === "ranges" ? (
-        <CatalogParentRangesTable variants={product.variants} />
+        <CatalogParentRangesTable variants={product.variants} skuGroups={skuGroups} />
       ) : null}
 
       {tab === "matrix" ? (

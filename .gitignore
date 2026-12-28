@@ -21,6 +21,7 @@
 *.test.js
 *.test.jsx
 *.test.ts
+!app/lib/catalog/product-sku-group-sell.test.ts
 *.test.tsx
 *.test.mjs
 *.test.cjs

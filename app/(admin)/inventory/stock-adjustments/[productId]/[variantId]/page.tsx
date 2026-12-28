@@ -63,7 +63,9 @@ export default function StockAdjustmentMatrixPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchPowerWiseVariantMatrix(productId, variantId);
+      const res = await fetchPowerWiseVariantMatrix(productId, variantId, {
+        followOpenSession: true,
+      });
       setData(res);
     } catch (err) {
       setError(

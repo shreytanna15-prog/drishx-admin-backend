@@ -103,6 +103,8 @@ export type CatalogStockTransaction = {
   skuCode: string | null;
   productId: string | null;
   family: string | null;
+  skuGroupId?: string | null;
+  skuGroupLabel?: string | null;
   sph: number | null;
   cyl: number | null;
 };

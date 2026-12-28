@@ -11,10 +11,15 @@ import {
   getPowerWiseVariantMatrix,
   PowerWiseStockError,
 } from "@/app/lib/catalog/power-wise-stock";
-import { buildPowerWiseProductName } from "@/app/lib/catalog/power-wise-stock-core";
+import {
+  buildPowerWiseProductName,
+  isSkuGroupSheetKey,
+  powerWiseMatrixGroupKey,
+} from "@/app/lib/catalog/power-wise-stock-core";
 import { getLensProduct } from "@/app/lib/catalog/lens-product-service";
 import {
   parseStockCheckCountWorkbook,
+  parseStockCheckCountWorkbookMeta,
   planStockCheckCountAdjustments,
   StockMatrixWorkbookError,
 } from "@/app/lib/catalog/stock-matrix-workbook";
@@ -46,7 +51,7 @@ export async function importStockCheckCountWorkbook(input: {
   actor: AuditActor;
   request?: AuditRequestContext | null;
 }): Promise<StockCheckImportResult> {
-  const data = await getPowerWiseVariantMatrix(
+  let data = await getPowerWiseVariantMatrix(
     input.productId,
     input.variantId
   );
@@ -64,6 +69,26 @@ export async function importStockCheckCountWorkbook(input: {
 
   let parsed;
   try {
+    if (data.skuGroupId) {
+      const sheetMeta = await parseStockCheckCountWorkbookMeta(input.buffer);
+      const memberIds = new Set(data.variants.map((v) => v.id));
+      const member = product.variants.find(
+        (v) => v.id === sheetMeta.variantId && memberIds.has(v.id)
+      );
+      if (member && sheetMeta.groupKey === data.groupKey) {
+        // Same group exported from another member seed.
+        data = { ...data, skuCode: member.skuCode };
+      } else if (
+        member &&
+        !isSkuGroupSheetKey(sheetMeta.groupKey) &&
+        sheetMeta.groupKey === powerWiseMatrixGroupKey(member)
+      ) {
+        // Older range-level workbook for one member of this group.
+        data = await getPowerWiseVariantMatrix(input.productId, member.id, undefined, {
+          groupKey: sheetMeta.groupKey,
+        });
+      }
+    }
     parsed = await parseStockCheckCountWorkbook(input.buffer, data.matrix);
   } catch (err) {
     if (err instanceof StockMatrixWorkbookError) {

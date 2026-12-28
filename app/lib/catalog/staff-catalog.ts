@@ -8,6 +8,11 @@ import { prisma } from "@/app/lib/prisma";
 import { normalizeFamilyCode } from "@/app/lib/storefront/storefront-catalog-core";
 import { buildVariantSearchFilters } from "./shop-stock";
 import { powerShapeWhere, type PowerShape } from "./power-shape";
+import {
+  findSkuGroupIdsByLabel,
+  loadSkuGroupIdentityByCard,
+  type SkuGroupIdentity,
+} from "./product-sku-group-identity";
 
 export type StaffCatalogPowerItem = {
   id: string;
@@ -35,6 +40,10 @@ export type StaffCatalogPowerItem = {
   imageUrl: null;
   selectableRange: null;
   legacyLensId: string | null;
+  skuGroupId: string | null;
+  skuGroupLabel: string | null;
+  /** True when an active group owns the selling price. */
+  sellingPriceLocked: boolean;
 };
 
 const FAMILY_TO_LEGACY: Record<string, StaffCatalogPowerItem["lensType"]> = {
@@ -56,6 +65,9 @@ const STAFF_POWER_SELECT = {
     select: {
       id: true,
       name: true,
+      productId: true,
+      powerRangeId: true,
+      axisId: true,
       purchasePrice: true,
       sellingPrice: true,
       axis: true,
@@ -78,7 +90,10 @@ const STAFF_POWER_SELECT = {
 
 type StaffPowerRow = Prisma.LensProductPowerGetPayload<{ select: typeof STAFF_POWER_SELECT }>;
 
-export function mapStaffPowerRow(row: StaffPowerRow): StaffCatalogPowerItem {
+export function mapStaffPowerRow(
+  row: StaffPowerRow,
+  group?: SkuGroupIdentity
+): StaffCatalogPowerItem {
   const variant = row.lensProductVariant;
   const product = variant.product;
   const familyCode = product.family.code;
@@ -93,7 +108,7 @@ export function mapStaffPowerRow(row: StaffPowerRow): StaffCatalogPowerItem {
     productId: product.id,
     lensType,
     costPrice: Number(cost),
-    price: Number(variant.sellingPrice),
+    price: group ? group.sellingPrice : Number(variant.sellingPrice),
     sph,
     cyl,
     crossPower: lensType === "SINGLE_VISION" ? sph + cyl : null,
@@ -111,6 +126,9 @@ export function mapStaffPowerRow(row: StaffPowerRow): StaffCatalogPowerItem {
     imageUrl: null,
     selectableRange: null,
     legacyLensId: row.legacyLensId,
+    skuGroupId: group?.id ?? null,
+    skuGroupLabel: group?.label ?? null,
+    sellingPriceLocked: Boolean(group),
   };
 }
 
@@ -142,6 +160,12 @@ export async function listStaffCatalogPowers(params: {
 
   const q = params.search?.trim().slice(0, 100) ?? "";
   const qFilters = q ? buildVariantSearchFilters(q) : undefined;
+  if (q && qFilters) {
+    const groupIds = await findSkuGroupIdsByLabel(q);
+    if (groupIds.length > 0) {
+      qFilters.push({ skuGroupMember: { groupId: { in: groupIds } } });
+    }
+  }
   const powerPair = q.match(/^([+-]?\d+(?:\.\d+)?)\s*\/\s*([+-]?\d+(?:\.\d+)?)$/);
   const singlePower = !powerPair && q && /^[+-]?\d+(?:\.\d+)?$/.test(q) ? Number(q) : null;
   const powerFilters: Prisma.LensProductPowerWhereInput[] = powerPair
@@ -182,8 +206,14 @@ export async function listStaffCatalogPowers(params: {
     prisma.lensProductPower.count({ where }),
   ]);
 
+  const groups = await loadSkuGroupIdentityByCard(
+    rows.map((row) => row.lensProductVariant)
+  );
+
   return {
-    items: rows.map(mapStaffPowerRow),
+    items: rows.map((row) =>
+      mapStaffPowerRow(row, groups.get(row.lensProductVariant.id))
+    ),
     total,
     page,
     limit,

@@ -39,6 +39,10 @@ import {
   batchResolveWholesaleCatalogPowerIds,
 } from "./wholesale-catalog-power";
 import type { WholesaleSpec } from "./wholesale-cart";
+import {
+  resolveOrderSkuGroupSnapshots,
+  type OrderSkuGroupSnapshot,
+} from "./catalog/product-sku-group-order-snapshot";
 
 export type WholesaleCheckoutBatchInput = {
   cartRows: CartReservation[];
@@ -82,6 +86,7 @@ type PreparedLine = {
   axis: number | null;
   add: number | null;
   label: string;
+  skuGroup?: OrderSkuGroupSnapshot | null;
 };
 
 type PreparedBatch = {
@@ -148,9 +153,10 @@ async function applyCatalogStockToLines(lines: PreparedLine[]): Promise<void> {
   ];
   if (powerIds.length === 0) return;
 
-  const [openReserved, leaves] = await Promise.all([
+  const [openReserved, leaves, skuGroups] = await Promise.all([
     getCatalogReservedForPowers(powerIds),
     batchLoadWholesaleCatalogLeaves(powerIds),
+    resolveOrderSkuGroupSnapshots(powerIds),
   ]);
   const runningReserved = new Map<string, number>();
 
@@ -174,8 +180,10 @@ async function applyCatalogStockToLines(lines: PreparedLine[]): Promise<void> {
     const reservedQuantity = Math.min(qty, available);
     runningReserved.set(powerId, extra + reservedQuantity);
 
-    line.unitPrice =
-      Number.isFinite(leaf.pairUnitPrice) && leaf.pairUnitPrice >= 0
+    line.skuGroup = skuGroups.get(powerId) ?? null;
+    line.unitPrice = line.skuGroup
+      ? line.skuGroup.listPairPrice
+      : Number.isFinite(leaf.pairUnitPrice) && leaf.pairUnitPrice >= 0
         ? leaf.pairUnitPrice
         : line.unitPrice;
     line.reservedQuantity = reservedQuantity;
@@ -494,6 +502,8 @@ export async function placeWholesaleCheckoutBatches(
             orderId: newOrder.id,
             powerKey: line.powerKey,
             lensProductPowerId: line.lensProductPowerId,
+            productSkuGroupId: line.skuGroup?.productSkuGroupId ?? null,
+            productSkuGroupLabel: line.skuGroup?.productSkuGroupLabel ?? null,
             quantity: line.quantity,
             reservedQuantity: line.reservedQuantity,
             unitPrice: line.unitPrice,

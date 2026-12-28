@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { listShopCatalogPowers } from "@/app/lib/catalog/shop-stock";
+import { parseRangeCardKey } from "@/app/lib/catalog/catalog-range-card";
 import { parsePowerShapeFilter } from "@/app/lib/lens-power-shape-filter";
 
 const FAMILY_ALIASES: Record<string, "SV" | "KT" | "V2"> = {
@@ -22,9 +23,15 @@ export async function GET(req: NextRequest) {
     }
     const sortRaw = searchParams.get("sort");
     const sort = SORT_OPTIONS.find((option) => option === sortRaw);
+    const rangeKey = searchParams.get("rangeKey")?.trim() || undefined;
+    if (rangeKey && !parseRangeCardKey(rangeKey)) {
+      return NextResponse.json({ error: "Invalid rangeKey.", code: "VALIDATION" }, { status: 400 });
+    }
     return NextResponse.json(await listShopCatalogPowers({
       q: searchParams.get("q") ?? undefined,
       productId: searchParams.get("productId") ?? undefined,
+      skuGroupId: searchParams.get("skuGroupId") ?? undefined,
+      rangeKey,
       family,
       coating: searchParams.get("coating") ?? undefined,
       powerShape: parsePowerShapeFilter(searchParams.get("powerShape")) ?? undefined,

@@ -6,6 +6,15 @@
 **Source intent:** Client meeting Dec 10, 2026 (manual SKU grouping / multi-range one sell card)  
 **Not this folder:** Client brochure / marketing “client plan”
 
+> **Update (Dec 28, 2026): group as one product.** These V1 decisions below are replaced:
+> - A parent may hold several groups. Membership is by range × axis card, and leftover ranges stay sellable.
+> - An active group is presented as one product across the admin catalog, cart, orders, wholesale, bills, stock views, and matrix. Wholesale and stock are no longer raw-SKU only.
+> - The default group name is generated from the product attributes and member ranges.
+> - New clients use the `view=sell` picker and send `groupId` or `rangeKey` to resolve. The V1 picker remains as a legacy fallback.
+> - Several groups on one product can be active together as long as their powers do not overlap.
+>
+> See [runbook.md](./runbook.md) and [client-followups.md](./client-followups.md).
+
 ---
 
 ## 1. Why this exists

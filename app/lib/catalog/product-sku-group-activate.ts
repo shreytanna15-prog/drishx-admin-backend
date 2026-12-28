@@ -5,6 +5,8 @@
 import { rangeCardKey } from "./catalog-range-card";
 import {
   buildSkuGroupCellIndex,
+  cellKey,
+  type SkuGroupCellIndex,
   type SkuGroupCollision,
   type SkuGroupMemberBounds,
 } from "./product-sku-group-cell-index";
@@ -36,6 +38,12 @@ export type ActivateGroupInput = {
   members: ActivateMemberInput[];
   /** Active and inactive variants on the product (sibling completeness). */
   productVariants: ActivateProductVariant[];
+  /** Other active groups on the same product. */
+  otherActiveGroups?: Array<{
+    id: string;
+    label: string;
+    members: SkuGroupMemberBounds[];
+  }>;
   /** @deprecated Half-group check removed; kept so older callers still type-check. */
   activeProductVariantIds?: string[];
 };
@@ -66,6 +74,29 @@ export function collapseMembersToRangeGrain(
     if (!seen.has(key)) seen.set(key, member);
   }
   return [...seen.values()];
+}
+
+export function findCrossGroupCollisions(
+  index: SkuGroupCellIndex,
+  otherMembers: SkuGroupMemberBounds[]
+): SkuGroupCollision[] {
+  const other = buildSkuGroupCellIndex(otherMembers);
+  const skuById = new Map(otherMembers.map((m) => [m.variantId, m.skuCode ?? m.variantId]));
+  const out: SkuGroupCollision[] = [];
+  for (const cell of other.cells) {
+    const key = cellKey(cell.axisKey, cell.sph, cell.cyl);
+    const own = index.map.get(key);
+    if (!own) continue;
+    out.push({
+      key,
+      axisKey: cell.axisKey,
+      sph: cell.sph,
+      cyl: cell.cyl,
+      variantIds: [own, cell.variantId],
+      skuCodes: [own, skuById.get(cell.variantId) ?? cell.variantId],
+    });
+  }
+  return out;
 }
 
 export function assertGroupActivatable(
@@ -144,8 +175,24 @@ export function assertGroupActivatable(
     }
   }
 
+  const crossCollisions: SkuGroupCollision[] = [];
+  for (const other of input.otherActiveGroups ?? []) {
+    const overlap = findCrossGroupCollisions(index, other.members);
+    if (overlap.length === 0) continue;
+    crossCollisions.push(...overlap);
+    const c = overlap[0]!;
+    failures.push({
+      code: "CROSS_GROUP_COLLISION",
+      message: `Overlaps active group "${other.label}" at SPH ${c.sph.toFixed(2)} / CYL ${c.cyl.toFixed(2)} (${overlap.length} power cell(s)).`,
+    });
+  }
+
   if (failures.length > 0) {
-    return { ok: false, failures, collisions: index.collisions };
+    return {
+      ok: false,
+      failures,
+      collisions: [...index.collisions, ...crossCollisions],
+    };
   }
   return { ok: true, collisions: [] };
 }

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionOrUnauthorized } from "../../../../../../lib/session-auth";
-import { deactivateProductSkuGroupById } from "../../../../../../lib/catalog/product-sku-group-crud";
+import { deactivateProductSkuGroupById, skuGroupActor } from "../../../../../../lib/catalog/product-sku-group-crud";
 import { ProductSkuGroupError } from "../../../../../../lib/catalog/product-sku-group-errors";
 
 function requireAdmin(req: NextRequest) {
@@ -21,7 +21,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
 
   try {
     const { groupId } = await ctx.params;
-    const group = await deactivateProductSkuGroupById(groupId);
+    const group = await deactivateProductSkuGroupById(groupId, skuGroupActor(auth.session.userId, req));
     return NextResponse.json({ group });
   } catch (error) {
     if (error instanceof ProductSkuGroupError) {
