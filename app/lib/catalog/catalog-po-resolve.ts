@@ -12,6 +12,12 @@ import {
   type PoLineIdentityInput,
 } from "@/app/lib/catalog/catalog-po-identity-core";
 import { normalizeStockPower } from "@/app/lib/catalog/lens-product-stock-core";
+import {
+  isBlockedSvPlanoLeaf,
+  PLANO_NOT_ALLOWED,
+  PLANO_NOT_ALLOWED_MESSAGE,
+  svPlanoVariantSelect,
+} from "@/app/lib/catalog/sv-plano-rule";
 
 type DbClient = Prisma.TransactionClient | typeof prisma;
 
@@ -129,7 +135,7 @@ export async function ensureCatalogPowerLeaf(
 
   const variant = await client.lensProductVariant.findUnique({
     where: { id: variantId },
-    select: { id: true, isActive: true },
+    select: { id: true, isActive: true, ...svPlanoVariantSelect },
   });
   if (!variant || !variant.isActive) {
     throw new CatalogPoResolveError(
@@ -137,6 +143,9 @@ export async function ensureCatalogPowerLeaf(
       400,
       "VARIANT_NOT_FOUND"
     );
+  }
+  if (isBlockedSvPlanoLeaf(variant, ns, nc)) {
+    throw new CatalogPoResolveError(PLANO_NOT_ALLOWED_MESSAGE, 409, PLANO_NOT_ALLOWED);
   }
 
   try {

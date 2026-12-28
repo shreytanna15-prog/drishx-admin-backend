@@ -474,7 +474,8 @@ export async function listCatalogStockCheckSessions(params: {
 /** Resolve leaf power ids for one L2 matrix sheet (product + seed variant). */
 export async function resolveSheetPowerIds(
   productId: string,
-  seedVariantId: string
+  seedVariantId: string,
+  expectedGroupKey?: string | null
 ): Promise<{
   productId: string;
   seedVariantId: string;
@@ -488,6 +489,14 @@ export async function resolveSheetPowerIds(
     productId,
     seedVariantId
   );
+  if (expectedGroupKey && meta.groupKey !== expectedGroupKey) {
+    throw new CatalogStockCheckError(
+      "This sheet changed after it was added to the cart. Remove it and add it again.",
+      409,
+      "SHEET_CHANGED",
+      { expectedGroupKey, groupKey: meta.groupKey }
+    );
+  }
   const sheetVariantIds = sheetVariants.map((v) => v.id);
   const powerRows = await prisma.lensProductPower.findMany({
     where: { lensProductVariantId: { in: sheetVariantIds } },
@@ -512,6 +521,8 @@ export async function startCatalogStockCheck(input: {
   productId?: string | null;
   /** When set with productId, freezes only that matrix sheet (preferred). */
   seedVariantId?: string | null;
+  /** Sheet key the caller expects; a different resolved key fails with SHEET_CHANGED. */
+  expectedGroupKey?: string | null;
   powerIds?: string[] | null;
   /** When true with productId only, freeze all product leaves (legacy). */
   wholeProduct?: boolean;
@@ -532,7 +543,11 @@ export async function startCatalogStockCheck(input: {
   let seedVariantId: string | null = input.seedVariantId?.trim() || null;
 
   if (productId && seedVariantId) {
-    const sheet = await resolveSheetPowerIds(productId, seedVariantId);
+    const sheet = await resolveSheetPowerIds(
+      productId,
+      seedVariantId,
+      input.expectedGroupKey?.trim() || null
+    );
     powerIds = sheet.powerIds;
     productId = sheet.productId;
     groupKey = sheet.groupKey;
@@ -639,7 +654,7 @@ export type BatchFreezeSheetResult = {
 
 /** Freeze multiple L2 sheets; partial success returns per-sheet results. */
 export async function batchStartCatalogStockCheckSheets(input: {
-  sheets: Array<{ productId: string; variantId: string }>;
+  sheets: Array<{ productId: string; variantId: string; expectedGroupKey?: string | null }>;
   notes?: string | null;
   actor: AuditActor;
   request?: AuditRequestContext | null;
@@ -652,6 +667,7 @@ export async function batchStartCatalogStockCheckSheets(input: {
       const session = await startCatalogStockCheck({
         productId: sheet.productId,
         seedVariantId: sheet.variantId,
+        expectedGroupKey: sheet.expectedGroupKey,
         notes: input.notes ?? "Freeze cart",
         actor: input.actor,
         request: input.request,

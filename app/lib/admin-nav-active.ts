@@ -59,6 +59,9 @@ export function resolveActiveTitle(
   if (pathMatchesRoute(pathname, "/inventory/attributes")) {
     return "Attributes";
   }
+  if (pathMatchesRoute(pathname, "/inventory/product-groups")) {
+    return "Product Groups";
+  }
   if (pathMatchesRoute(pathname, "/inventory/products-catalog")) {
     return "Products & catalog";
   }

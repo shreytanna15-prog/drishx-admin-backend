@@ -6,11 +6,59 @@ import { Prisma } from "@prisma/client";
 import { AuditAction, AuditModule, recordAuditEvent } from "../audit";
 import { rangeCardKey } from "./catalog-range-card";
 import { ProductSkuGroupError } from "./product-sku-group-errors";
+import { isProductSkuGroupingEnabled } from "./product-sku-group-feature-flags";
 
 type Tx = Prisma.TransactionClient;
 
 export async function lockLensProduct(tx: Tx, productId: string) {
   await tx.$queryRaw`SELECT "id" FROM "LensProduct" WHERE "id" = ${productId} FOR UPDATE`;
+}
+
+/** Fail with STOCK_CHECK_OPEN when any of these range cards or groups is frozen. */
+export async function assertNoOpenStockCheck(
+  tx: Tx,
+  productId: string,
+  variants: Array<{ powerRangeId: string; axisId: string | null }>,
+  groupIds?: string | string[],
+  action = "changing this group"
+) {
+  if (variants.length === 0) return;
+  const cards = new Set(variants.map((v) => rangeCardKey(v.powerRangeId, v.axisId)));
+  const groupKeys = new Set(
+    (groupIds == null ? [] : Array.isArray(groupIds) ? groupIds : [groupIds]).map(
+      (id) => `sku-group:${id}`
+    )
+  );
+  const sessions = await tx.catalogStockCheckSession.findMany({
+    where: {
+      status: { in: ["OPEN", "SUBMITTED", "RESOLVING"] },
+      OR: [{ productId }, { productId: null }],
+    },
+    select: { publicId: true, groupKey: true, seedVariantId: true, productId: true },
+  });
+  if (sessions.length === 0) return;
+  const seeds = await tx.lensProductVariant.findMany({
+    where: {
+      id: { in: sessions.flatMap((s) => (s.seedVariantId ? [s.seedVariantId] : [])) },
+      productId,
+    },
+    select: { id: true, powerRangeId: true, axisId: true },
+  });
+  const seedCard = new Map(seeds.map((s) => [s.id, rangeCardKey(s.powerRangeId, s.axisId)]));
+  for (const s of sessions) {
+    const card = s.seedVariantId ? seedCard.get(s.seedVariantId) : undefined;
+    const hit =
+      (s.groupKey != null && groupKeys.has(s.groupKey)) ||
+      (card && cards.has(card)) ||
+      (s.productId === productId && !s.seedVariantId);
+    if (hit) {
+      throw new ProductSkuGroupError(
+        `Stock check ${s.publicId} is still open on one of these ranges. Finish or cancel it before ${action}.`,
+        409,
+        "STOCK_CHECK_OPEN"
+      );
+    }
+  }
 }
 
 /** Replace a group's members with the given ordered variant ids. */
@@ -137,7 +185,7 @@ export async function writeRangeCard(tx: Tx, input: RangeCardWriteInput) {
   });
   const group = siblings.find((s) => s.skuGroupMember)?.skuGroupMember?.group;
 
-  if (group?.isActive) {
+  if (group?.isActive && isProductSkuGroupingEnabled()) {
     if (
       input.sellingPrice !== undefined &&
       Number(group.sellingPrice) !== Number(input.sellingPrice)
@@ -222,13 +270,20 @@ export async function writeRangeCard(tx: Tx, input: RangeCardWriteInput) {
   return { childVariantIds, before, after };
 }
 
+export type IntakeRangeCardPriceLine = {
+  variantId: string;
+  purchasePrice: number;
+  sellingPrice: number;
+  quantity: number;
+};
+
 /**
- * Apply intake prices per range card. Rejects two lines that disagree on the
- * same card and writes each card once.
+ * Apply intake prices per range card. Selling prices on one card must agree;
+ * differing purchase costs are averaged by quantity. Writes each card once.
  */
 export async function applyIntakeRangeCardPrices(
   tx: Tx,
-  lines: Array<{ variantId: string; purchasePrice: number; sellingPrice: number }>,
+  lines: IntakeRangeCardPriceLine[],
   actorUserId: string
 ) {
   if (lines.length === 0) return;
@@ -237,30 +292,42 @@ export async function applyIntakeRangeCardPrices(
     select: { id: true, productId: true, powerRangeId: true, axisId: true, skuCode: true },
   });
   const byId = new Map(variants.map((v) => [v.id, v]));
-  const perCard = new Map<string, (typeof lines)[number]>();
+  const perCard = new Map<string, IntakeRangeCardPriceLine[]>();
   for (const line of lines) {
     const v = byId.get(line.variantId);
     if (!v) continue;
     const key = `${v.productId}::${rangeCardKey(v.powerRangeId, v.axisId)}`;
-    const prior = perCard.get(key);
-    if (prior) {
-      if (
-        prior.purchasePrice !== line.purchasePrice ||
-        prior.sellingPrice !== line.sellingPrice
-      ) {
-        throw new ProductSkuGroupError(
-          `Two lines set different prices for the same range (${v.skuCode}). Use one purchase and selling price per range.`,
-          400,
-          "CONFLICTING_RANGE_PRICE"
-        );
-      }
+    const card = perCard.get(key);
+    if (!card) {
+      perCard.set(key, [line]);
       continue;
     }
-    perCard.set(key, line);
+    if (card[0]!.sellingPrice !== line.sellingPrice) {
+      throw new ProductSkuGroupError(
+        `Two lines set different selling prices for the same range (${v.skuCode}). Use one selling price per range.`,
+        400,
+        "CONFLICTING_RANGE_PRICE"
+      );
+    }
+    card.push(line);
   }
   for (const key of [...perCard.keys()].toSorted()) {
+    const card = perCard.get(key)!;
+    const first = card[0]!;
+    let purchasePrice = first.purchasePrice;
+    if (card.some((l) => l.purchasePrice !== first.purchasePrice)) {
+      const totalQty = card.reduce((sum, l) => sum + Math.max(0, l.quantity), 0);
+      const average =
+        totalQty > 0
+          ? card.reduce((sum, l) => sum + l.purchasePrice * Math.max(0, l.quantity), 0) /
+            totalQty
+          : card.reduce((sum, l) => sum + l.purchasePrice, 0) / card.length;
+      purchasePrice = Math.round((average + Number.EPSILON) * 100) / 100;
+    }
     await writeRangeCard(tx, {
-      ...perCard.get(key)!,
+      variantId: first.variantId,
+      purchasePrice,
+      sellingPrice: first.sellingPrice,
       actorUserId,
       source: "intake",
     });

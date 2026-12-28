@@ -13,12 +13,10 @@ import {
   allowedCylBySphFromIndex,
   axisKeyFor,
   buildSkuGroupCellIndex,
-  PRODUCT_SKU_GROUP_POWER_STEP,
   type SkuGroupMemberBounds,
 } from "./product-sku-group-cell-index";
 import { isProductSkuGroupingEnabled } from "./product-sku-group-feature-flags";
 import { pickerModeForActiveGroupCount } from "./product-sku-group-picker-mode";
-import { steppedRange } from "./lens-product-range";
 import {
   skuGroupLabelFor,
   skuGroupNameProductSelect,
@@ -199,6 +197,7 @@ function buildGroupedPayload(
     cylMin: num(m.variant.cylMin),
     cylMax: num(m.variant.cylMax),
     axis: m.variant.axis,
+    familyCode: group.product.family.code,
   }));
 
   const index = buildSkuGroupCellIndex(bounds);
@@ -231,7 +230,7 @@ function buildGroupedPayload(
   }
   const primaryAxisKey = axisKeys[0]!;
   const allowedCylBySph = allowedCylBySphByAxis[primaryAxisKey] ?? {};
-  const sphValues = steppedRange(sphMin, sphMax, PRODUCT_SKU_GROUP_POWER_STEP);
+  const sphValues = uniqueSorted(index.cells.map((c) => c.sph));
 
   const additions = uniqueSorted(
     activeMembers.flatMap((m) =>
@@ -388,7 +387,8 @@ export async function getProductPowerPicker(
             []
         ),
       })),
-      options.rangeKey
+      options.rangeKey,
+      product.family.code
     );
     const present = new Set(dto.products.map((p) => p.groupId));
     const flagged = new Set(dto.degraded.map((d) => d.groupId));

@@ -411,6 +411,7 @@ export function startCatalogStockCheckRequest(body: {
   productId?: string;
   seedVariantId?: string;
   variantId?: string;
+  expectedGroupKey?: string;
   powerIds?: string[];
   wholeProduct?: boolean;
   notes?: string | null;
@@ -422,7 +423,7 @@ export function startCatalogStockCheckRequest(body: {
 }
 
 export function batchStartCatalogStockCheckSheetsRequest(body: {
-  sheets: Array<{ productId: string; variantId: string }>;
+  sheets: Array<{ productId: string; variantId: string; expectedGroupKey?: string }>;
   notes?: string | null;
 }) {
   return adminFetch<{

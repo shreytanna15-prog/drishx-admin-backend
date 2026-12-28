@@ -28,6 +28,7 @@ import {
   type CatalogCartItemInput,
 } from "../../../lib/catalog/catalog-procurement-cart";
 import { actorFromSession } from "../../../lib/audit";
+import { CatalogPoResolveError } from "../../../lib/catalog/catalog-po-resolve";
 
 const SOURCES = Object.values(ProcurementRequestSource);
 const PRIORITIES = Object.values(ProcurementPriority);
@@ -348,6 +349,12 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ request: created }, { status: 201 });
   } catch (error) {
+    if (error instanceof CatalogPoResolveError) {
+      return NextResponse.json(
+        { error: error.message, code: error.code },
+        { status: error.status }
+      );
+    }
     console.error("POST /api/procurement/requests error:", error);
     const message = (error as Error).message;
     if (message === "Lens not found.") {

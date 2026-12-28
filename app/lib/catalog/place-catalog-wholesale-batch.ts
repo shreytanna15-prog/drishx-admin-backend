@@ -5,7 +5,9 @@ import {
 } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
 import { computeCatalogReservation } from "./catalog-order-reservation-core";
-import { CatalogOrderStockError, lockCatalogOrderPower, recordCatalogReservation } from "./catalog-order-stock";
+import {
+  assertSellableCatalogPower, CatalogOrderStockError, lockCatalogOrderPower, recordCatalogReservation,
+} from "./catalog-order-stock";
 import { getCatalogReservedForPowers } from "./catalog-stock-position";
 import { resolveOrderSkuGroupSnapshots } from "./product-sku-group-order-snapshot";
 import { orderTotalFromPairPrice } from "@/app/lib/lens-pricing";
@@ -99,7 +101,9 @@ export async function placeCatalogWholesaleBatch(input: {
     // Sort locks to avoid lock-order deadlocks across simultaneous matrix checkouts.
     const leaves = new Map<string, Awaited<ReturnType<typeof lockCatalogOrderPower>>>();
     for (const id of [...ids].sort()) {
-      leaves.set(id, await lockCatalogOrderPower(tx, id));
+      const leaf = await lockCatalogOrderPower(tx, id);
+      assertSellableCatalogPower(leaf);
+      leaves.set(id, leaf);
     }
     const committed = await getCatalogReservedForPowers(ids, tx);
     const skuGroups = await resolveOrderSkuGroupSnapshots(ids, tx);

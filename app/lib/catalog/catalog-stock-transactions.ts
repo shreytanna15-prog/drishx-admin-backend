@@ -7,6 +7,7 @@ import { prisma } from "@/app/lib/prisma";
 import {
   findSkuGroupIdsByLabel,
   loadSkuGroupIdentityByVariant,
+  skuGroupCardWhere,
 } from "@/app/lib/catalog/product-sku-group-identity";
 
 const movementInclude = {
@@ -106,7 +107,7 @@ export async function listCatalogStockTransactions(params: {
               { skuCode: { contains: q, mode: "insensitive" } },
               { name: { contains: q, mode: "insensitive" } },
               ...(groupIds.length > 0
-                ? [{ skuGroupMember: { groupId: { in: groupIds } } }]
+                ? [await skuGroupCardWhere(groupIds)]
                 : []),
             ],
           },

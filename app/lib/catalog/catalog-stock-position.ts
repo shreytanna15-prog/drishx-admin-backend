@@ -450,6 +450,7 @@ export async function listCatalogStockPositions(params: {
           }))
         ),
         {
+          code: p.family.code,
           supportsAdd: p.family.supportsAdd,
           supportsAxis: p.family.supportsAxis,
           supportsEye: p.family.supportsEye,

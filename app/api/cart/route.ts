@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { LensType } from "@prisma/client";
 import { CartLineType } from "../../lib/cart-line-type";
+import { CatalogOrderStockError } from "../../lib/catalog/catalog-order-stock";
 import { getSession, getSessionOrUnauthorized } from "../../lib/session-auth";
 import {
   CART_LINE_TTL_MS,
@@ -320,6 +321,9 @@ export async function POST(req: NextRequest) {
       message: "Added to cart.",
     });
   } catch (error) {
+    if (error instanceof CatalogOrderStockError) {
+      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+    }
     const message = error instanceof Error ? error.message : "Failed to update cart.";
     console.error("POST /api/cart error:", error);
     return NextResponse.json({ error: message }, { status: 400 });

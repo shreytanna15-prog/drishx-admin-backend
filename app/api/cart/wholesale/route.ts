@@ -7,6 +7,11 @@ import {
   upsertWholesaleCartReservation,
 } from "../../../lib/cart-reservations";
 import { prisma } from "../../../lib/prisma";
+import {
+  assertSellableCatalogPower,
+  CatalogOrderStockError,
+} from "../../../lib/catalog/catalog-order-stock";
+import { svPlanoVariantSelect } from "../../../lib/catalog/sv-plano-rule";
 import { assertLegacySelfServeAllowed } from "../../../lib/catalog/catalog-order-feature-flags";
 import {
   loadSkuGroupIdentityByPower,
@@ -286,16 +291,29 @@ export async function POST(req: NextRequest) {
       const overrideIds = [
         ...new Set(Object.values(parsed.input.powerIdOverrides ?? {})),
       ];
-      const existing = await prisma.lensProductPower.findMany({
-        where: { id: { in: overrideIds } },
-        select: { id: true, quantity: true, blockedQty: true },
+      const lookupIds = [
+        ...new Set(parsed.primaryPowerId ? [...overrideIds, parsed.primaryPowerId] : overrideIds),
+      ];
+      const leaves = await prisma.lensProductPower.findMany({
+        where: { id: { in: lookupIds } },
+        select: {
+          id: true,
+          sph: true,
+          cyl: true,
+          quantity: true,
+          blockedQty: true,
+          lensProductVariant: { select: svPlanoVariantSelect },
+        },
       });
+      const overrideSet = new Set(overrideIds);
+      const existing = leaves.filter((leaf) => overrideSet.has(leaf.id));
       if (existing.length !== overrideIds.length) {
         return NextResponse.json(
           { error: "One or more catalog power leaves were not found." },
           { status: 404 }
         );
       }
+      for (const leaf of leaves) assertSellableCatalogPower(leaf);
       onHand = existing.reduce(
         (sum, leaf) =>
           sum + Math.max(0, Number(leaf.quantity) - Number(leaf.blockedQty)),
@@ -356,6 +374,9 @@ export async function POST(req: NextRequest) {
       message: "Wholesale batch added to cart.",
     });
   } catch (error) {
+    if (error instanceof CatalogOrderStockError) {
+      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+    }
     const message =
       error instanceof Error ? error.message : "Failed to update cart.";
     console.error("POST /api/cart/wholesale error:", error);

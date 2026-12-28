@@ -603,6 +603,39 @@ export function fetchProductSkuGroups(productId: string) {
   );
 }
 
+export type ProductSkuGroupListStatus = "all" | "active" | "draft";
+
+export type ProductSkuGroupListItem = {
+  id: string;
+  label: string;
+  productId: string;
+  productName: string;
+  family: string;
+  sellingPrice: number;
+  rangeCount: number;
+  status: "active" | "draft";
+  updatedAt: string;
+};
+
+export type ProductSkuGroupListParams = {
+  q?: string;
+  status?: ProductSkuGroupListStatus;
+  page?: number;
+  limit?: number;
+};
+
+export function fetchAllProductSkuGroups(params: ProductSkuGroupListParams = {}) {
+  const sp = new URLSearchParams();
+  if (params.q) sp.set("q", params.q);
+  if (params.status) sp.set("status", params.status);
+  if (params.page) sp.set("page", String(params.page));
+  if (params.limit) sp.set("limit", String(params.limit));
+  const qs = sp.toString();
+  return adminFetch<Paginated<ProductSkuGroupListItem>>(
+    `/api/admin/catalog/sku-groups${qs ? `?${qs}` : ""}`
+  );
+}
+
 export function fetchProductSkuGroupById(groupId: string) {
   return adminFetch<{ group: ProductSkuGroup }>(
     `/api/admin/catalog/sku-groups/${groupId}`

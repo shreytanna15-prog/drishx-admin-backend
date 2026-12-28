@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   buildCatalogMatrix,
+  isPlanoBlockedMatrixCell,
   toCatalogMatrixVariants,
   type CatalogMatrixCell,
   type CatalogMatrixFamilyCaps,
@@ -180,6 +181,7 @@ export function CatalogMatrixPanel({
       buildCatalogMatrix(
         toCatalogMatrixVariants(variants),
         {
+          code: family.code,
           supportsAdd: family.supportsAdd,
           supportsAxis: family.supportsAxis,
           supportsEye: family.supportsEye,
@@ -188,6 +190,7 @@ export function CatalogMatrixPanel({
       ),
     [
       variants,
+      family.code,
       family.supportsAdd,
       family.supportsAxis,
       family.supportsEye,
@@ -830,7 +833,9 @@ function MatrixTriadCell({
       <div
         className="flex h-9 items-center justify-center rounded-md bg-(--brand-input-bg)/50 text-(--brand-text-muted)/40"
         title={
-          sheetKind === "cross" || sheetKind === "sph-cyl"
+          isPlanoBlockedMatrixCell(sheetKind, cell)
+            ? "Plano power (SPH 0 or CYL 0) is blocked on plus compound ranges"
+            : sheetKind === "cross" || sheetKind === "sph-cyl"
             ? "Cross gap rule: |CYL| − SPH must be ≥ 0.25 — not editable"
             : "Not an allowed power combo"
         }

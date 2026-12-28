@@ -28,7 +28,7 @@ export async function resolveOrderSkuGroupSnapshots(
   const powers = await client.lensProductPower.findMany({
     where: {
       id: { in: [...new Set(powerIds)] },
-      lensProductVariant: { skuGroupMember: { group: { isActive: true } } },
+      lensProductVariant: { product: { skuGroups: { some: { isActive: true } } } },
     },
     select: {
       id: true,

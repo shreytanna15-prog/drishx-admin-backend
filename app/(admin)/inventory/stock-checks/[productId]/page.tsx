@@ -209,7 +209,7 @@ export default function StockChecksVariantsPage() {
               {variants.map((row) => {
                 void cartTick;
                 const frozen = sheetFrozen(activeSessions, productId, row);
-                const inCart = isInFreezeCart(productId, row.id);
+                const inCart = isInFreezeCart(productId, row.groupKey);
                 return (
                   <TableRow key={row.groupKey} data-testid={row.skuGroupId ? "stock-group-row" : undefined}>
                     <TableCell className="font-medium">
@@ -254,7 +254,7 @@ export default function StockChecksVariantsPage() {
                             size="sm"
                             variant="outline"
                             onClick={() => {
-                              removeFromFreezeCart(productId, row.id);
+                              removeFromFreezeCart(productId, row.groupKey);
                               setCartTick((n) => n + 1);
                             }}
                           >

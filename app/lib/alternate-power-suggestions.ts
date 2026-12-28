@@ -8,6 +8,7 @@ import {
 } from "@prisma/client";
 import { getAlternatePowerSettings } from "./alternate-power-settings";
 import { getCatalogReservedForPowers } from "./catalog/catalog-stock-position";
+import { isBlockedSvPlanoCell, isBlockedSvPlanoLeaf } from "./catalog/sv-plano-rule";
 import { getAvailableQuantity } from "./order-inventory";
 import { prisma } from "./prisma";
 import {
@@ -382,16 +383,33 @@ export async function findCatalogWarehouseAlternateCandidates(
   });
 
   let matchKind: AlternateCandidate["matchKind"] = "SAME_PRODUCT";
-  let sourceRows = sameVariantRows;
-  if (sourceRows.length === 0) {
+  let sourceRows = sameVariantRows.filter(
+    (row) => !isBlockedSvPlanoLeaf(leaf.lensProductVariant, row.sph, row.cyl)
+  );
+  if (sameVariantRows.length === 0) {
     matchKind = "SIMILAR_PRODUCT";
-    sourceRows = await prisma.lensProductPower.findMany({
+    const productRows = await prisma.lensProductPower.findMany({
       where: {
         lensProductVariant: { productId: leaf.lensProductVariant.productId },
         id: { not: powerId },
       },
+      include: {
+        lensProductVariant: {
+          select: { sphMin: true, sphMax: true, cylMin: true, cylMax: true },
+        },
+      },
       take: 400,
     });
+    const familyCode = leaf.lensProductVariant.product.family.code;
+    sourceRows = productRows.filter(
+      (row) =>
+        !isBlockedSvPlanoCell(
+          familyCode,
+          row.lensProductVariant,
+          Number(row.sph),
+          Number(row.cyl)
+        )
+    );
   }
 
   const reservedMap = await getCatalogReservedForPowers(sourceRows.map((r) => r.id));
@@ -552,12 +570,25 @@ export async function createAlternateSuggestionsForVersion(input: {
       if (seen.has(opt.lensProductPowerId)) continue;
       const power = await prisma.lensProductPower.findUnique({
         where: { id: opt.lensProductPowerId },
-        include: { lensProductVariant: { include: { addition: true } } },
+        include: {
+          lensProductVariant: {
+            include: {
+              addition: true,
+              product: { select: { family: { select: { code: true } } } },
+            },
+          },
+        },
       });
       if (!power) continue;
       const sph = opt.sph ?? toNum(power.sph);
       if (sph === null || currentSph === null) continue;
       const cyl = opt.cyl !== undefined ? opt.cyl : toNum(power.cyl);
+      if (
+        isBlockedSvPlanoLeaf(power.lensProductVariant, power.sph, power.cyl) ||
+        isBlockedSvPlanoLeaf(power.lensProductVariant, sph, cyl ?? 0)
+      ) {
+        continue;
+      }
       const distanceScore = powerDistance({ sph, cyl }, current);
       if (distanceScore > settings.hardMaxDistanceScore + 1e-9) continue;
       seen.add(opt.lensProductPowerId);

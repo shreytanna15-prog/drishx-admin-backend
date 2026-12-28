@@ -8,12 +8,23 @@ export function pickRangeChild<T extends Child>(
   opts: {
     representativeId: string;
     addition: number | null;
+    /** Select the child that has no ADD value. */
+    noAddition?: boolean;
     eye: string | null;
     strict: boolean;
   }
 ): T {
   let siblings = children;
-  if (opts.addition != null) {
+  if (opts.noAddition) {
+    if (opts.addition != null) {
+      throw new ProductSkuGroupError(
+        "Send either addition or noAddition, not both.",
+        400,
+        "VALIDATION"
+      );
+    }
+    siblings = siblings.filter((c) => c.addition == null);
+  } else if (opts.addition != null) {
     const wanted = opts.addition;
     siblings = siblings.filter(
       (c) => c.addition != null && Math.abs(c.addition - wanted) < 0.001
@@ -49,7 +60,7 @@ export function pickRangeChild<T extends Child>(
     }
   }
 
-  if (opts.addition == null && !opts.eye) {
+  if (opts.addition == null && !opts.noAddition && !opts.eye) {
     return siblings.find((c) => c.id === opts.representativeId) ?? siblings[0]!;
   }
   return siblings[0]!;

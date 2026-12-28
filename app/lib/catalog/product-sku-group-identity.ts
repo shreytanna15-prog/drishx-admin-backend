@@ -98,24 +98,45 @@ export async function loadSkuGroupIdentityByVariant(
 ): Promise<Map<string, SkuGroupIdentity>> {
   const out = new Map<string, SkuGroupIdentity>();
   if (variantIds.length === 0 || !isProductSkuGroupingEnabled()) return out;
-  const wanted = new Set(variantIds);
-  const groups = await client.productSkuGroup.findMany({
+  const variants = await client.lensProductVariant.findMany({
     where: {
-      isActive: true,
-      members: { some: { variantId: { in: [...wanted] } } },
+      id: { in: [...new Set(variantIds)] },
+      product: { skuGroups: { some: { isActive: true } } },
     },
-    select: identitySelect,
+    select: { id: true, productId: true, powerRangeId: true, axisId: true },
   });
-  for (const g of groups) {
-    const identity = toIdentity(g);
-    for (const m of g.members) {
-      if (wanted.has(m.variantId)) out.set(m.variantId, identity);
-    }
-  }
-  return out;
+  return loadSkuGroupIdentityByCard(variants, client);
 }
 
-/** Like `loadSkuGroupIdentityByVariant`, but also covers siblings on a grouped range card. */
+/** Variant filter covering every child of the range cards in these active groups. */
+export async function skuGroupCardWhere(
+  groupIds: string[],
+  client: Db = prisma
+): Promise<Prisma.LensProductVariantWhereInput> {
+  if (groupIds.length === 0 || !isProductSkuGroupingEnabled()) {
+    return { id: { in: [] } };
+  }
+  const members = await client.productSkuGroupMember.findMany({
+    where: { groupId: { in: [...new Set(groupIds)] }, group: { isActive: true } },
+    select: {
+      variant: { select: { productId: true, powerRangeId: true, axisId: true } },
+    },
+  });
+  const cards = new Map<string, Prisma.LensProductVariantWhereInput>();
+  for (const { variant } of members) {
+    cards.set(
+      `${variant.productId}|${rangeCardKey(variant.powerRangeId, variant.axisId)}`,
+      {
+        productId: variant.productId,
+        powerRangeId: variant.powerRangeId,
+        axisId: variant.axisId,
+      }
+    );
+  }
+  return cards.size > 0 ? { OR: [...cards.values()] } : { id: { in: [] } };
+}
+
+/** Group identity for variants whose range card is already known. */
 export async function loadSkuGroupIdentityByCard(
   variants: Array<{
     id: string;
@@ -176,7 +197,7 @@ export async function loadSkuGroupIdentityByPower(
   const powers = await client.lensProductPower.findMany({
     where: {
       id: { in: [...new Set(powerIds)] },
-      lensProductVariant: { skuGroupMember: { group: { isActive: true } } },
+      lensProductVariant: { product: { skuGroups: { some: { isActive: true } } } },
     },
     select: { id: true, lensProductVariantId: true },
   });

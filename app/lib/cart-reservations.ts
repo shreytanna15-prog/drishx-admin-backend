@@ -4,6 +4,8 @@ import { randomUUID } from "node:crypto";
 import { prisma } from "./prisma";
 import { resolveLensForOrder } from "./resolve-lens-stock";
 import { getLensQuantity, logStockDelta } from "./audit";
+import { assertSellableCatalogPower } from "./catalog/catalog-order-stock";
+import { svPlanoVariantSelect } from "./catalog/sv-plano-rule";
 
 /** Cart lines expire after 7 days (cleanup only — no stock is held). */
 export const CART_LINE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -445,14 +447,24 @@ export async function bulkUpsertCartReservations(
     }
   }
 
-  for (const line of lines) {
-    const powerId = line.lensProductPowerId?.trim();
-    if (!powerId) continue;
-    const leaf = await prisma.lensProductPower.findUnique({
-      where: { id: powerId },
-      select: { id: true },
+  const powerIds = [
+    ...new Set(lines.flatMap((line) => {
+      const powerId = line.lensProductPowerId?.trim();
+      return powerId ? [powerId] : [];
+    })),
+  ];
+  if (powerIds.length > 0) {
+    const leaves = await prisma.lensProductPower.findMany({
+      where: { id: { in: powerIds } },
+      select: {
+        id: true,
+        sph: true,
+        cyl: true,
+        lensProductVariant: { select: svPlanoVariantSelect },
+      },
     });
-    if (!leaf) throw new Error("Catalog stock leaf not found.");
+    if (leaves.length !== powerIds.length) throw new Error("Catalog stock leaf not found.");
+    for (const leaf of leaves) assertSellableCatalogPower(leaf);
   }
 
   const expiresAt = reservationExpiresAt();

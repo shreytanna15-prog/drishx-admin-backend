@@ -326,7 +326,7 @@ export default function StockAdjustmentsVariantsPage() {
               {variants.map((row) => {
                 void cartTick;
                 const frozen = sheetFrozen(activeSessions, productId, row);
-                const inCart = isInFreezeCart(productId, row.id);
+                const inCart = isInFreezeCart(productId, row.groupKey);
                 const highlightImport =
                   !!importVariantId &&
                   row.variantIds.includes(importVariantId) &&
@@ -378,7 +378,7 @@ export default function StockAdjustmentsVariantsPage() {
                             size="sm"
                             variant="outline"
                             onClick={() => {
-                              removeFromFreezeCart(productId, row.id);
+                              removeFromFreezeCart(productId, row.groupKey);
                               setCartTick((n) => n + 1);
                             }}
                           >

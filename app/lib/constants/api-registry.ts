@@ -23,6 +23,7 @@ export const QUERY_REGISTRY = {
   getLensAttributes: "getLensAttributes",
   getLensProductMatrixStock: "getLensProductMatrixStock",
   getProductSkuGroups: "getProductSkuGroups",
+  getAllProductSkuGroups: "getAllProductSkuGroups",
   getProductSkuGroup: "getProductSkuGroup",
   getCatalogSellRows: "getCatalogSellRows",
   getCatalogParents: "getCatalogParents",

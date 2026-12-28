@@ -6,6 +6,12 @@ import {
 import { assertCatalogPowersNotFrozen } from "@/app/lib/catalog/catalog-stock-freeze";
 import { computeCatalogReservation } from "@/app/lib/catalog/catalog-order-reservation-core";
 import { getCatalogReservedForPowers } from "@/app/lib/catalog/catalog-stock-position";
+import {
+  isBlockedSvPlanoLeaf,
+  PLANO_NOT_ALLOWED,
+  PLANO_NOT_ALLOWED_MESSAGE,
+  type SvPlanoBounds,
+} from "@/app/lib/catalog/sv-plano-rule";
 
 type Tx = Prisma.TransactionClient;
 
@@ -33,6 +39,17 @@ export async function lockCatalogOrderPower(tx: Tx, powerId: string) {
   return leaf;
 }
 
+/** Rejects powers that may not be newly sold. */
+export function assertSellableCatalogPower(leaf: {
+  sph: unknown;
+  cyl: unknown;
+  lensProductVariant: SvPlanoBounds & { product: { family: { code: string } } };
+}) {
+  if (isBlockedSvPlanoLeaf(leaf.lensProductVariant, leaf.sph, leaf.cyl)) {
+    throw new CatalogOrderStockError(PLANO_NOT_ALLOWED_MESSAGE, 409, PLANO_NOT_ALLOWED);
+  }
+}
+
 /** Live orders require full coverage. Non-live orders may raise a shortage for the remainder. */
 export async function calculateCatalogReservation(
   tx: Tx, powerId: string, quantity: number, live: boolean
@@ -41,6 +58,7 @@ export async function calculateCatalogReservation(
     throw new CatalogOrderStockError("Quantity must be a positive whole number.", 400, "INVALID_QUANTITY");
   }
   const leaf = await lockCatalogOrderPower(tx, powerId);
+  assertSellableCatalogPower(leaf);
   const reserved = (await getCatalogReservedForPowers([powerId], tx)).get(powerId) ?? 0;
   try {
     const result = computeCatalogReservation({

@@ -7,6 +7,7 @@ import type { LucideIcon } from "lucide-react";
 import {
   Banknote,
   BarChart3,
+  Boxes,
   ChevronDown,
   CircleDollarSign,
   ClipboardList,
@@ -195,6 +196,11 @@ const NAV_SECTIONS: NavSection[] = [
         title: "Products & catalog",
         icon: Layers,
         href: "/inventory/products-catalog",
+      },
+      {
+        title: "Product Groups",
+        icon: Boxes,
+        href: "/inventory/product-groups",
       },
       {
         title: "Attributes",

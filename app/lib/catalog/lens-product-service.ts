@@ -19,6 +19,7 @@ import {
   buildLensProductSkuCode,
 } from "./lens-product-sku";
 import {
+  assertNoOpenStockCheck,
   lockLensProduct,
   syncSkuGroupMembership,
   writeRangeCard,
@@ -1158,6 +1159,39 @@ async function createVariantsForParent(opts: {
     return { createdSkus: [], skipped };
   }
 
+  const onExistingCards = missing.filter((plan) =>
+    cardDefaults.has(rangeCardKey(plan.powerRangeId, plan.axisId))
+  );
+  if (onExistingCards.length > 0) {
+    const groupIds = [
+      ...new Set(
+        onExistingCards.flatMap((plan) => {
+          const groupId = cardDefaults.get(rangeCardKey(plan.powerRangeId, plan.axisId))?.groupId;
+          return groupId ? [groupId] : [];
+        })
+      ),
+    ];
+    const groupIdSet = new Set(groupIds);
+    const affected = existing.filter((row) => {
+      const groupId = cardDefaults.get(rangeCardKey(row.powerRangeId, row.axisId))?.groupId;
+      return groupId != null && groupIdSet.has(groupId);
+    });
+    try {
+      await assertNoOpenStockCheck(
+        opts.tx,
+        opts.productId,
+        [...onExistingCards, ...affected],
+        groupIds,
+        "adding to this range"
+      );
+    } catch (err) {
+      if (err instanceof ProductSkuGroupError) {
+        throw new LensProductServiceError(err.message, err.status, err.code);
+      }
+      throw err;
+    }
+  }
+
   const createdRows = await opts.tx.lensProductVariant.createManyAndReturn({
     data: missing.map((plan) => {
       const card = cardDefaults.get(rangeCardKey(plan.powerRangeId, plan.axisId));
@@ -1621,22 +1655,8 @@ export async function listCatalogSellProducts(params: {
   if (params.powerRangeId) {
     where.variants = { some: { powerRangeId: params.powerRangeId } };
   }
+  // Search runs in memory below so derived range SKUs and names are searchable.
   const q = params.q?.trim() ?? "";
-  if (q) {
-    const groupIds = await findSkuGroupIdsByLabel(q);
-    const has = { contains: q, mode: "insensitive" as const };
-    where.OR = [
-      { family: { code: has } },
-      { base: { code: has } },
-      { material: { code: has } },
-      { coating: { code: has } },
-      { coating: { name: has } },
-      { variants: { some: { OR: [{ skuCode: has }, { name: has }] } } },
-      ...(groupIds.length > 0
-        ? [{ skuGroups: { some: { id: { in: groupIds } } } }]
-        : []),
-    ];
-  }
 
   const parents = await prisma.lensProduct.findMany({
     where,
@@ -1675,10 +1695,10 @@ export async function listCatalogSellProducts(params: {
     const isActive = cards.some((c) => c.isActive);
     rows.push({
       ...base,
-      sphMin: Math.min(...reps.map((r) => r.sphMin)),
-      sphMax: Math.max(...reps.map((r) => r.sphMax)),
-      cylMin: Math.min(...reps.map((r) => r.cylMin)),
-      cylMax: Math.max(...reps.map((r) => r.cylMax)),
+      sphMin: Math.min(...reps.flatMap((r) => [r.sphMin, r.sphMax])),
+      sphMax: Math.max(...reps.flatMap((r) => [r.sphMin, r.sphMax])),
+      cylMin: Math.min(...reps.flatMap((r) => [r.cylMin, r.cylMax])),
+      cylMax: Math.max(...reps.flatMap((r) => [r.cylMin, r.cylMax])),
       isActive,
       statusMixed: isActive && children.some((c) => !c.isActive),
       cards: cards.map(serializeRangeCard),
@@ -1707,6 +1727,21 @@ export async function listCatalogSellProducts(params: {
       product.variants.map(serializedVariantToRangeInput),
       product.skuGroups
     );
+    const flatLabel = (c: Card) => {
+      const r = c.representative;
+      return buildLensProductFlatGroupName({
+        familyCode: product.family.code,
+        baseCode: product.base.code,
+        materialCode: product.material?.code ?? null,
+        indexCode: product.index?.code ?? null,
+        coatingLabel: product.coating?.name?.trim() || product.coating?.code || null,
+        colorLabel: product.color?.name?.trim() || product.color?.code || null,
+        sphMin: r.sphMin,
+        sphMax: r.sphMax,
+        cylMin: r.cylMin,
+        cylMax: r.cylMax,
+      });
+    };
     const byRange = new Map<string, Card[]>();
     for (const item of sell) {
       if (item.kind === "group") {
@@ -1728,31 +1763,20 @@ export async function listCatalogSellProducts(params: {
         continue;
       }
       const c = item.card;
-      if (!statusOk(c.isActive) || !rangeOk(c) || !cardHit(c)) continue;
+      if (!statusOk(c.isActive) || !rangeOk(c)) continue;
+      if (!cardHit(c) && !matches(flatLabel(c))) continue;
       const list = byRange.get(c.powerRangeId);
       if (list) list.push(c);
       else byRange.set(c.powerRangeId, [c]);
     }
     for (const [powerRangeId, cards] of byRange) {
-      const r = cards[0]!.representative;
       pushRow(
         {
           key: `${product.id}::${powerRangeId}`,
           kind: "range",
           productId: product.id,
           groupId: null,
-          label: buildLensProductFlatGroupName({
-            familyCode: product.family.code,
-            baseCode: product.base.code,
-            materialCode: product.material?.code ?? null,
-            indexCode: product.index?.code ?? null,
-            coatingLabel: product.coating?.name?.trim() || product.coating?.code || null,
-            colorLabel: product.color?.name?.trim() || product.color?.code || null,
-            sphMin: r.sphMin,
-            sphMax: r.sphMax,
-            cylMin: r.cylMin,
-            cylMax: r.cylMax,
-          }),
+          label: flatLabel(cards[0]!),
           attributeSummary: product.attributeSummary,
           rangeLabel: cards[0]!.rangeLabel,
           sellingPrice: null,

@@ -22,6 +22,7 @@ import {
   recordAuditEvent,
 } from "./audit";
 import {
+  assertSellableCatalogPower,
   calculateCatalogReservation,
   cancelCatalogOrderStock,
   recordCatalogReservation,
@@ -468,6 +469,7 @@ export async function acceptAlternateSuggestion(input: {
       }
       // Prefer LIVE full coverage; only an insufficient-stock error, and only for
       // actors allowed to place NON_LIVE (ADMIN), may retry as a soft reserve.
+      let targetLeaf: Awaited<ReturnType<typeof calculateCatalogReservation>>["leaf"];
       try {
         const liveReserve = await calculateCatalogReservation(
           tx,
@@ -475,6 +477,7 @@ export async function acceptAlternateSuggestion(input: {
           Math.round(order.quantity),
           true
         );
+        targetLeaf = liveReserve.leaf;
         catalogReserved = liveReserve.reservedQuantity;
         catalogNeedsProcurement = false;
         catalogStatus = OrderStatus.PENDING;
@@ -488,12 +491,18 @@ export async function acceptAlternateSuggestion(input: {
           Math.round(order.quantity),
           false
         );
+        targetLeaf = soft.leaf;
         catalogReserved = soft.reservedQuantity;
         catalogNeedsProcurement = catalogReserved < order.quantity;
         catalogStatus = catalogNeedsProcurement
           ? OrderStatus.AWAITING_PROCUREMENT
           : OrderStatus.PENDING;
       }
+      assertSellableCatalogPower({
+        sph: suggestion.sph,
+        cyl: suggestion.cyl ?? 0,
+        lensProductVariant: targetLeaf.lensProductVariant,
+      });
     }
 
     const newVersion = await tx.orderPowerVersion.create({

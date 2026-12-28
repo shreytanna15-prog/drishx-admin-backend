@@ -106,6 +106,7 @@ export async function listAllowedSheetLeafKeys(
   const sheetVariantIdSet = new Set(sheetVariantIds);
 
   const family: CatalogMatrixFamilyCaps = {
+    code: product.family.code,
     supportsAdd: product.family.supportsAdd,
     supportsAxis: product.family.supportsAxis,
     supportsEye: product.family.supportsEye,

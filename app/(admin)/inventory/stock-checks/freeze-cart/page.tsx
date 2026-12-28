@@ -32,6 +32,7 @@ import { downloadStockCheckCountExportZip } from "@/app/lib/admin-power-wise-sto
 import {
   clearFreezeCartSheets,
   FREEZE_CART_EVENT,
+  freezeCartSheetKey,
   readFreezeCart,
   removeFromFreezeCart,
   type FreezeCartSheet,
@@ -47,6 +48,7 @@ export default function FreezeCartPage() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [freezingKey, setFreezingKey] = useState<string | null>(null);
+  const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [downloadLock, setDownloadLock] = useState(false);
   const [ensureLock, setEnsureLock] = useState(false);
   const [ensureProgress, setEnsureProgress] = useState<string | null>(null);
@@ -108,15 +110,13 @@ export default function FreezeCartPage() {
           (s) =>
             (s.status === "OPEN" || s.status === "RESOLVING") &&
             s.productId &&
-            s.seedVariantId
+            s.groupKey
         )
-        .map((s) => `${s.productId}:${s.seedVariantId}`)
+        .map((s) => freezeCartSheetKey({ productId: s.productId!, groupKey: s.groupKey! }))
     );
     if (frozenKeys.size === 0) return;
 
-    const stillStaging = cart.filter(
-      (s) => !frozenKeys.has(`${s.productId}:${s.variantId}`)
-    );
+    const stillStaging = cart.filter((s) => !frozenKeys.has(freezeCartSheetKey(s)));
     if (stillStaging.length !== cart.length) {
       writeFreezeCart(stillStaging);
       setStaging(stillStaging);
@@ -151,16 +151,25 @@ export default function FreezeCartPage() {
         sheets: staging.map((s) => ({
           productId: s.productId,
           variantId: s.variantId,
+          expectedGroupKey: s.groupKey,
         })),
         notes: "Freeze cart",
       });
-      const okSheets = batch.results.filter((r) => r.ok);
-      clearFreezeCartSheets(
-        okSheets.map((r) => ({
-          productId: r.productId,
-          variantId: r.variantId,
-        }))
-      );
+      const sent = new Map(staging.map((s) => [`${s.productId}:${s.variantId}`, s]));
+      const okSheets = batch.results.flatMap((r) => {
+        const sheet = sent.get(`${r.productId}:${r.variantId}`);
+        return r.ok && sheet ? [sheet] : [];
+      });
+      const nextRowErrors: Record<string, string> = {};
+      for (const r of batch.results) {
+        const sheet = sent.get(`${r.productId}:${r.variantId}`);
+        if (!r.ok && r.code === "SHEET_CHANGED" && sheet) {
+          nextRowErrors[freezeCartSheetKey(sheet)] =
+            r.error ?? "This sheet changed. Remove it and add it again.";
+        }
+      }
+      setRowErrors(nextRowErrors);
+      clearFreezeCartSheets(okSheets);
       refreshStaging();
       await loadSessions();
       if (batch.failed > 0) {
@@ -200,8 +209,13 @@ export default function FreezeCartPage() {
 
   async function handleFreezeOne(sheet: FreezeCartSheet) {
     if (busy || downloadLock || freezingKey || ensureLock) return;
-    const key = `${sheet.productId}:${sheet.variantId}`;
+    const key = freezeCartSheetKey(sheet);
     setFreezingKey(key);
+    setRowErrors((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
     setError(null);
     setStatusMessage(null);
     setNoLeavesSheets([]);
@@ -210,13 +224,16 @@ export default function FreezeCartPage() {
       await startCatalogStockCheckRequest({
         productId: sheet.productId,
         seedVariantId: sheet.variantId,
+        expectedGroupKey: sheet.groupKey,
         notes: "Freeze cart (single sheet)",
       });
-      removeFromFreezeCart(sheet.productId, sheet.variantId);
+      removeFromFreezeCart(sheet.productId, sheet.groupKey);
       refreshStaging();
       await loadSessions();
     } catch (err) {
-      if (err instanceof AdminApiError && err.code === "NO_LEAVES") {
+      if (err instanceof AdminApiError && err.code === "SHEET_CHANGED") {
+        setRowErrors((prev) => ({ ...prev, [key]: err.message }));
+      } else if (err instanceof AdminApiError && err.code === "NO_LEAVES") {
         setNoLeavesSheets([sheet]);
         setError(err.message);
       } else {
@@ -618,7 +635,7 @@ export default function FreezeCartPage() {
         ) : (
           <ul className="divide-y divide-(--brand-card-border)">
             {staging.map((s) => {
-              const key = `${s.productId}:${s.variantId}`;
+              const key = freezeCartSheetKey(s);
               const rowFreezing = freezingKey === key;
               return (
                 <li
@@ -633,6 +650,11 @@ export default function FreezeCartPage() {
                       {s.rangeLabel}
                       {s.axis != null ? ` · Axis ${s.axis}` : ""}
                     </div>
+                    {rowErrors[key] ? (
+                      <p className="mt-1 text-xs text-red-600" role="alert">
+                        {rowErrors[key]}
+                      </p>
+                    ) : null}
                   </div>
                   <div className="flex flex-wrap items-center gap-1">
                     <Button
@@ -650,7 +672,12 @@ export default function FreezeCartPage() {
                       className="h-8"
                       disabled={locked}
                       onClick={() => {
-                        removeFromFreezeCart(s.productId, s.variantId);
+                        removeFromFreezeCart(s.productId, s.groupKey);
+                        setRowErrors((prev) => {
+                          const next = { ...prev };
+                          delete next[key];
+                          return next;
+                        });
                         refreshStaging();
                       }}
                     >

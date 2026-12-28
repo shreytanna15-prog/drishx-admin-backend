@@ -8,6 +8,7 @@
  * - Power-wise L3 export: OH | R | Av | Bl
  */
 
+import { createHash } from "node:crypto";
 import type {
   CatalogMatrixCell,
   CatalogMatrixCellKey,
@@ -46,6 +47,8 @@ export type StockCheckCountSheetMeta = {
   axis: number | null;
   productName: string;
   skuCode: string;
+  /** Fingerprint of the exported layout. Absent on older workbooks. */
+  layoutHash?: string | null;
 };
 
 export type StockCheckCountParsedCell = {
@@ -156,6 +159,26 @@ export function computeStockCheckWorkbookLayout(
   return { totalCols, contentStartRow, cells, sheetTitleRows };
 }
 
+/** Fingerprint of where each leaf sits in a count workbook. */
+export function computeStockCheckLayoutHash(matrix: CatalogMatrixModel): string {
+  const layout = computeStockCheckWorkbookLayout(matrix);
+  const hash = createHash("sha256");
+  for (const cell of layout.cells) {
+    const { matrixCell } = cell;
+    hash.update(
+      [
+        cell.excelRow,
+        cell.availableCol,
+        matrixCell.variantId ?? "",
+        matrixCell.cellKey.sph.toFixed(2),
+        matrixCell.cellKey.cyl.toFixed(2),
+        matrixCell.allowed ? 1 : 0,
+      ].join("|") + "\n"
+    );
+  }
+  return `v1-${hash.digest("hex").slice(0, 32)}`;
+}
+
 function cellText(value: unknown): string {
   if (value == null) return "";
   if (typeof value === "string") return value.trim();
@@ -226,7 +249,58 @@ export async function parseStockCheckCountWorkbookMeta(
     axis,
     productName,
     skuCode,
+    layoutHash: metaMap.get("layouthash") || null,
   };
+}
+
+/**
+ * Whether a count workbook still lines up with the current matrix.
+ * Older workbooks without a hash are checked by their titles and labels.
+ */
+export async function stockCheckWorkbookLayoutMatches(
+  buffer: ArrayBuffer | Buffer,
+  matrix: CatalogMatrixModel,
+  meta: StockCheckCountSheetMeta
+): Promise<boolean> {
+  if (meta.layoutHash) {
+    return meta.layoutHash === computeStockCheckLayoutHash(matrix);
+  }
+
+  const { default: ExcelJS } = await import("exceljs");
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(buffer as never);
+  const ws = workbook.worksheets[0];
+  if (!ws) return false;
+  const at = (r: number, c: number) => cellText(ws.getCell(r, c).value);
+
+  let row = computeStockCheckWorkbookLayout(matrix).contentStartRow;
+  for (const sheet of matrix.sheets) {
+    if (at(row, 1) !== sheet.title.trim()) return false;
+    row += 1;
+    const stubCount = sheet.stubColumns.length;
+    for (let si = 0; si < stubCount; si++) {
+      if (at(row, si + 1) !== sheet.stubColumns[si]!.label.trim()) return false;
+    }
+    for (let di = 0; di < sheet.dataColumns.length; di++) {
+      const col = stubCount + di * 2 + 1;
+      if (at(row, col) !== sheet.dataColumns[di]!.label.trim()) return false;
+      if (at(row + 1, col) !== "Available" || at(row + 1, col + 1) !== "Counted") {
+        return false;
+      }
+    }
+    if (at(row, stubCount + sheet.dataColumns.length * 2 + 1) !== "") return false;
+    row += 2;
+    for (const matrixRow of sheet.rows) {
+      for (let si = 0; si < stubCount; si++) {
+        const expected = matrixRow.stub[sheet.stubColumns[si]!.key] ?? "—";
+        if (at(row, si + 1) !== expected.trim()) return false;
+      }
+      row += 1;
+    }
+    if (at(row, 1) !== "") return false;
+    row += 1;
+  }
+  return at(row, 1) === "";
 }
 
 export async function buildStockCheckCountWorkbook(input: {
@@ -272,6 +346,7 @@ export async function buildStockCheckCountWorkbook(input: {
       "axis",
       input.sheetMeta.axis != null ? String(input.sheetMeta.axis) : "",
     ],
+    ["layoutHash", computeStockCheckLayoutHash(input.matrix)],
   ];
   metaPairs.forEach(([k, v], i) => {
     const col = i * 2 + 1;

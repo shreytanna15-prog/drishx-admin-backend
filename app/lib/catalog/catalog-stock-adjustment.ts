@@ -29,6 +29,12 @@ import {
   normalizeStockPower,
 } from "@/app/lib/catalog/lens-product-stock-core";
 import { getCatalogReservedForPowers } from "@/app/lib/catalog/catalog-stock-position";
+import {
+  isBlockedSvPlanoLeaf,
+  PLANO_NOT_ALLOWED,
+  PLANO_NOT_ALLOWED_MESSAGE,
+  svPlanoVariantSelect,
+} from "@/app/lib/catalog/sv-plano-rule";
 
 export {
   assessCatalogStockAdjustment,
@@ -241,7 +247,7 @@ export async function resolveCatalogStockPower(input: {
 
   const variant = await prisma.lensProductVariant.findUnique({
     where: { id: variantId },
-    select: { id: true },
+    select: { id: true, ...svPlanoVariantSelect },
   });
   if (!variant) {
     throw new CatalogStockAdjustmentError(
@@ -265,6 +271,9 @@ export async function resolveCatalogStockPower(input: {
     include: powerInclude,
   });
   if (existing) return serializePowerLeaf(existing);
+  if (isBlockedSvPlanoLeaf(variant, sph, cyl)) {
+    throw new CatalogStockAdjustmentError(PLANO_NOT_ALLOWED_MESSAGE, 409, PLANO_NOT_ALLOWED);
+  }
 
   const created = await prisma.lensProductPower.create({
     data: {

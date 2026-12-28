@@ -39,7 +39,7 @@ export function AdminSellProductPicker({
   const [cyl, setCyl] = useState(
     () => item.allowedCylBySphByAxis?.[item.axisKeys[0] ?? "NA"]?.[sph.toFixed(2)]?.[0] ?? 0
   );
-  const [wantedAddition, setWantedAddition] = useState<number | null>(null);
+  const [wantedAddition, setWantedAddition] = useState<number | "none" | null>(null);
   const [wantedEye, setWantedEye] = useState<string | null>(null);
   const [qty, setQty] = useState(1);
   const [resolved, setResolved] = useState<{
@@ -58,23 +58,28 @@ export function AdminSellProductPicker({
       sph >= r.sphMin &&
       sph <= r.sphMax &&
       cyl >= r.cylMin &&
-      cyl <= r.cylMax
+      cyl <= r.cylMax &&
+      !(r.blocksPlano && (sph === 0 || cyl === 0))
   );
   const additions = range?.additions ?? [];
-  const addition =
-    wantedAddition != null && additions.includes(wantedAddition)
+  const hasNoAddition =
+    additions.length > 0 && (range?.combinations ?? []).some((c) => c.addition == null);
+  const noAddition = hasNoAddition && wantedAddition === "none";
+  const addition = noAddition
+    ? null
+    : typeof wantedAddition === "number" && additions.includes(wantedAddition)
       ? wantedAddition
       : (additions[0] ?? null);
   const eyes = [
     ...new Set(
       (range?.combinations ?? []).flatMap((c) =>
-        c.eye && (addition == null || c.addition === addition) ? [c.eye] : []
+        c.eye && c.addition === addition ? [c.eye] : []
       )
     ),
   ].sort();
   const eye = wantedEye && eyes.includes(wantedEye) ? wantedEye : (eyes[0] ?? null);
 
-  const selectionKey = [item.key, axisKey, sph, cyl, addition, eye].join("|");
+  const selectionKey = [item.key, axisKey, sph, cyl, addition, noAddition, eye].join("|");
   const current = resolved?.key === selectionKey ? resolved : null;
   const result = current?.result ?? null;
 
@@ -88,6 +93,7 @@ export function AdminSellProductPicker({
       groupId: item.groupId,
       rangeKey: item.rangeKey,
       addition,
+      ...(noAddition ? { noAddition: true } : {}),
       eye,
     }).then(
       (res) => {
@@ -106,7 +112,7 @@ export function AdminSellProductPicker({
     return () => {
       cancelled = true;
     };
-  }, [productId, item.groupId, item.rangeKey, axisKey, sph, cyl, addition, eye, selectionKey]);
+  }, [productId, item.groupId, item.rangeKey, axisKey, sph, cyl, addition, noAddition, eye, selectionKey]);
 
   function changeAxis(next: string) {
     const map = item.allowedCylBySphByAxis?.[next] ?? {};
@@ -179,14 +185,17 @@ export function AdminSellProductPicker({
           ))}
         </select>
       </label>
-      {additions.length > 1 ? (
+      {additions.length > 1 || hasNoAddition ? (
         <label className="block text-xs font-semibold text-(--brand-label)">
           ADD
           <select
             className={selectClass}
-            value={addition ?? ""}
-            onChange={(e) => setWantedAddition(Number(e.target.value))}
+            value={noAddition ? "none" : (addition ?? "")}
+            onChange={(e) =>
+              setWantedAddition(e.target.value === "none" ? "none" : Number(e.target.value))
+            }
           >
+            {hasNoAddition ? <option value="none">No ADD</option> : null}
             {additions.map((add) => (
               <option key={add} value={add}>
                 {add}

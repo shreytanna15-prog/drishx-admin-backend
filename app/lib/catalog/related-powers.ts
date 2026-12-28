@@ -4,6 +4,7 @@
  */
 import { prisma } from "@/app/lib/prisma";
 import {
+  sellableShopPowerRows,
   serializeShopPowerRows,
   SHOP_POWER_SELECT,
   type ShopPowerItem,
@@ -76,6 +77,6 @@ export async function listRelatedCatalogPowers(input: {
     select: SHOP_POWER_SELECT,
   });
 
-  const picked = pickRelatedPowers(rows, current, limit);
+  const picked = pickRelatedPowers(sellableShopPowerRows(rows), current, limit);
   return { items: await serializeShopPowerRows(picked) };
 }

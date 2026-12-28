@@ -24,6 +24,11 @@ import {
 } from "./product-sku-group-identity";
 import { pickRangeChild } from "./product-sku-group-resolve-child";
 import { normalizePowerStep } from "./product-sku-group-snap";
+import {
+  isBlockedSvPlanoCell,
+  PLANO_NOT_ALLOWED,
+  PLANO_NOT_ALLOWED_MESSAGE,
+} from "./sv-plano-rule";
 
 function num(d: { toNumber?: () => number } | number): number {
   return typeof d === "number" ? d : Number(d);
@@ -37,6 +42,7 @@ export type ResolveSelectionInput = {
   groupId?: string | null;
   rangeKey?: string | null;
   addition?: number | null;
+  noAddition?: boolean;
   eye?: string | null;
 };
 
@@ -112,9 +118,10 @@ function additionOf(v: { addition: { value: unknown } | null }): number | null {
   return v.addition?.value != null ? Number(v.addition.value) : null;
 }
 
-function boundsOf(v: ResolveVariant): SkuGroupMemberBounds {
+function boundsOf(v: ResolveVariant, familyCode: string): SkuGroupMemberBounds {
   return {
     variantId: v.id,
+    familyCode,
     skuCode: v.skuCode,
     sphMin: Number(v.sphMin),
     sphMax: Number(v.sphMax),
@@ -162,6 +169,7 @@ export async function resolveGroupedPowerSelection(
   let groupId: string | null = null;
   let label: string;
   let sellingPrice: number;
+  let familyCode: string;
 
   if (requestedRangeKey) {
     const parsed = parseRangeCardKey(requestedRangeKey);
@@ -201,6 +209,7 @@ export async function resolveGroupedPowerSelection(
       );
     }
     variants = rows;
+    familyCode = first.product.family.code;
     sellingPrice = num(first.sellingPrice);
     label = buildRangeCardDisplayName({
       ...first,
@@ -262,6 +271,7 @@ export async function resolveGroupedPowerSelection(
       }
     }
     groupId = group.id;
+    familyCode = group.product.family.code;
     sellingPrice = num(group.sellingPrice);
     label = skuGroupLabelFor(
       group.name,
@@ -275,7 +285,7 @@ export async function resolveGroupedPowerSelection(
     const key = cardOf(v);
     if (!rangeReps.has(key)) rangeReps.set(key, v);
   }
-  const bounds = [...rangeReps.values()].map(boundsOf);
+  const bounds = [...rangeReps.values()].map((v) => boundsOf(v, familyCode));
 
   const index = buildSkuGroupCellIndex(bounds);
   if (index.collisions.length > 0) {
@@ -305,6 +315,18 @@ export async function resolveGroupedPowerSelection(
     ? variants.find((v) => v.id === variantId)
     : undefined;
   if (!representative) {
+    const inBand = (value: number, a: number, b: number) =>
+      value >= Math.min(a, b) && value <= Math.max(a, b);
+    const blocked = bounds.some(
+      (b) =>
+        (axis == null || b.axis === axis) &&
+        inBand(sph, b.sphMin, b.sphMax) &&
+        inBand(cyl, b.cylMin, b.cylMax) &&
+        isBlockedSvPlanoCell(familyCode, b, sph, cyl)
+    );
+    if (blocked) {
+      throw new ProductSkuGroupError(PLANO_NOT_ALLOWED_MESSAGE, 409, PLANO_NOT_ALLOWED);
+    }
     throw new ProductSkuGroupError(
       `SPH ${sph.toFixed(2)} / CYL ${cyl.toFixed(2)} is not available for this product.`,
       409,
@@ -326,10 +348,21 @@ export async function resolveGroupedPowerSelection(
   const picked = pickRangeChild(siblings, {
     representativeId: representative.id,
     addition: wantedAddition,
+    noAddition: input.noAddition === true,
     eye: wantedEye,
     strict,
   });
   const leafVariant = picked.variant;
+  if (!groupId) {
+    sellingPrice = Number(leafVariant.sellingPrice);
+    if (!(sellingPrice > 0)) {
+      throw new ProductSkuGroupError(
+        "This power has no selling price.",
+        409,
+        "POWER_NOT_PRICED"
+      );
+    }
+  }
 
   const leaf = await prisma.lensProductPower.findFirst({
     where: {

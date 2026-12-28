@@ -3,6 +3,7 @@
 import { useMemo } from "react";
 import {
   buildCatalogMatrix,
+  isPlanoBlockedMatrixCell,
   toCatalogMatrixVariants,
   type CatalogMatrixCell,
   type CatalogMatrixFamilyCaps,
@@ -192,7 +193,9 @@ function PowerWiseCell({
       <div
         className="flex h-10 items-center justify-center rounded-md bg-(--brand-input-bg)/50 text-(--brand-text-muted)/40"
         title={
-          sheetKind === "cross" || sheetKind === "sph-cyl"
+          isPlanoBlockedMatrixCell(sheetKind, cell)
+            ? "Plano power (SPH 0 or CYL 0) is blocked on plus compound ranges"
+            : sheetKind === "cross" || sheetKind === "sph-cyl"
             ? "Cross gap rule — not a stocked power"
             : "Not an allowed power combo"
         }

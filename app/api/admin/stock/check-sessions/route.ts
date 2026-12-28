@@ -77,6 +77,8 @@ export async function POST(req: NextRequest) {
           return {
             productId: String(row.productId ?? "").trim(),
             variantId: String(row.variantId ?? row.seedVariantId ?? "").trim(),
+            expectedGroupKey:
+              typeof row.expectedGroupKey === "string" ? row.expectedGroupKey : null,
           };
         })
         .filter((s) => s.productId && s.variantId);
@@ -107,6 +109,8 @@ export async function POST(req: NextRequest) {
     const session = await startCatalogStockCheck({
       productId: typeof body?.productId === "string" ? body.productId : null,
       seedVariantId,
+      expectedGroupKey:
+        typeof body?.expectedGroupKey === "string" ? body.expectedGroupKey : null,
       powerIds,
       wholeProduct: body?.wholeProduct === true,
       notes,

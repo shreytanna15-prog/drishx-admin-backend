@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionOrUnauthorized } from "../../../../../../lib/session-auth";
 import { prisma } from "../../../../../../lib/prisma";
+import { CatalogOrderStockError } from "@/app/lib/catalog/catalog-order-stock";
 import {
   acceptAlternateSuggestion,
   serializeAlternateSuggestion,
@@ -72,6 +73,9 @@ export async function POST(
       suggestions: suggestions.map(serializeAlternateSuggestion),
     });
   } catch (error) {
+    if (error instanceof CatalogOrderStockError) {
+      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+    }
     const message =
       error instanceof Error ? error.message : "Internal Server Error";
     console.error(

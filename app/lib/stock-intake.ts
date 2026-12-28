@@ -2,7 +2,10 @@ import { prisma } from "./prisma";
 import { getLensQuantity, logStockDelta } from "./audit";
 import { recordProcurementReceipt } from "./procurement-requests";
 import { receiveCatalogStockLine } from "./catalog/catalog-stock-receive";
-import { applyIntakeRangeCardPrices } from "./catalog/range-card-write";
+import {
+  applyIntakeRangeCardPrices,
+  type IntakeRangeCardPriceLine,
+} from "./catalog/range-card-write";
 import {
   ExpenseCategory,
   LedgerEntryType,
@@ -226,11 +229,7 @@ export async function processStockIntakeBatch(
       transaction: Awaited<ReturnType<typeof tx.transaction.create>>;
       lens: { id: string; quantity: number };
     }[] = [];
-    const cardPrices: Array<{
-      variantId: string;
-      purchasePrice: number;
-      sellingPrice: number;
-    }> = [];
+    const cardPrices: IntakeRangeCardPriceLine[] = [];
 
     for (let index = 0; index < items.length; index++) {
       const item = items[index];
@@ -253,6 +252,7 @@ export async function processStockIntakeBatch(
             variantId: received.variantId,
             purchasePrice: item.costPrice,
             sellingPrice: item.sellingPrice,
+            quantity: item.quantityAdded,
           });
         }
         updatedLens = { id: received.powerId, quantity: received.quantityAfter };

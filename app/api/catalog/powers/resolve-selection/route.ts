@@ -45,7 +45,15 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
+    const noAddition = body?.noAddition === true;
+    if (noAddition && addition !== null) {
+      return NextResponse.json(
+        { error: "Send either addition or noAddition, not both.", code: "VALIDATION" },
+        { status: 400 }
+      );
+    }
     const result = await resolveGroupedPowerSelection({
+      noAddition,
       productId,
       sph,
       cyl,

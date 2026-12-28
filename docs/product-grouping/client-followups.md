@@ -70,7 +70,8 @@ When the product has at least one active group, the response is:
 }
 ```
 
-- Groups come first, then ungrouped ranges.
+- Groups come first, then ungrouped ranges. Ungrouped ranges without a selling price are omitted.
+- `ranges[].blocksPlano` is `true` on plus compound SV ranges. When finding the range that owns a cell, skip such a range if SPH or CYL is 0. `sphValues` and `allowedCylBySphByAxis` already leave blocked cells out.
 - `axisKey` is `"NA"` when there is no axis, otherwise the axis number as a string. SPH keys inside `allowedCylBySphByAxis` use two decimals.
 - Range entries omit `sphValues` and `allowedCylBySphByAxis` on the first load. Fetch them with `&rangeKey=<rangeKey>` when the buyer opens that range.
 - Offer ADD and eye from the `combinations` of the range that covers the chosen SPH/CYL/axis. `sphMin`/`sphMax` and `cylMin`/`cylMax` are always ordered low to high.
@@ -94,6 +95,8 @@ When the product has at least one active group, the response is:
 ```
 
 Send `rangeKey` instead of `groupId` for an ungrouped range. Sending both is a validation error.
+
+When the owning range has both a combination with `addition: null` and combinations with an ADD value, offer a **No ADD** option and send `noAddition: true` for it. Sending `noAddition` together with `addition` is a validation error.
 
 Response:
 
@@ -127,6 +130,16 @@ Response:
 | `NO_ACTIVE_RANGE` | 409 | No active range matches `rangeKey` |
 | `NO_ACTIVE_GROUP` | 409 | No active group matches |
 | `GROUP_COLLISION` | 409 | The group has overlapping powers |
+| `POWER_NOT_PRICED` | 409 | The resolved ungrouped SKU has no selling price |
+| `PLANO_NOT_ALLOWED` | 409 | SPH 0 or CYL 0 on a plus compound SV range |
+
+### SV plus-power plano rule
+
+On an `SV` range with a plus SPH band (lowest bound at least 0, highest above 0) and a CYL band with a non-zero value, cells with SPH 0 or CYL 0 are blocked. Minus, spherical-only, cylindrical-only, KT, and V2 ranges are unchanged. Reference: `app/lib/catalog/sv-plano-rule.ts`.
+
+- Picker series, `GET /api/catalog/powers`, related powers, alternate suggestions, and replacement-power options already exclude blocked cells.
+- `POST /api/cart`, `/api/cart/bulk`, `/api/cart/wholesale`, order placement, wholesale checkout, change requests, and alternate acceptance return 409 `PLANO_NOT_ALLOWED` for a blocked cell.
+- Client wholesale grids that build cells from range bounds should skip blocked cells.
 
 ### Catalog powers
 
@@ -163,7 +176,7 @@ Each product now has `sellProductCount` next to `variantCount`. It counts each a
 - `skuGroupLabel`
 - `sellingPriceLocked`: `true` when an active group owns the selling price. `price` is then the group price.
 
-`search` also matches group names. `POST /api/expenses/procurement` rejects a selling price that differs from the active group's price with 409 `ACTIVE_GROUP_LOCK`, and rejects two lines that set different prices on the same range with 400 `CONFLICTING_RANGE_PRICE`.
+`search` also matches group names. `POST /api/expenses/procurement` rejects a selling price that differs from the active group's price with 409 `ACTIVE_GROUP_LOCK`, and rejects two lines that set different selling prices on the same range with 400 `CONFLICTING_RANGE_PRICE`. Different purchase costs on the same range are averaged by quantity on the range card, while each expense line keeps its own cost.
 
 ## Checklist: web and mobile
 
@@ -173,12 +186,14 @@ Each product now has `sellProductCount` next to `variantCount`. It counts each a
   - Reference implementation: admin `components/admin-sell-product-picker.tsx` and `components/admin-create-order-shop-browse.tsx`
 - [ ] Load range series on demand with `&rangeKey=` and show `degraded` notices.
 - [ ] Send `groupId` or `rangeKey`, plus ADD and eye, to resolve. Derive ADD and eye options from the owning range's `combinations` and handle `ADDITION_REQUIRED` and `EYE_REQUIRED`.
+- [ ] Offer **No ADD** when a range mixes no-ADD and ADD children, and send `noAddition: true`.
+- [ ] Surface `PLANO_NOT_ALLOWED` and `POWER_NOT_PRICED` in picker, cart, and checkout.
 - [ ] Use `sellProductCount` where listings show a product count.
 - [ ] Group cart and order lines by `skuGroupId` / `productSkuGroupId` and show the group label. Both clients: `lib/cart-display.ts` and the order detail screens.
 - [ ] Show the group label on invoice screens using `lines[].description`.
   - Web: `components/profile/invoice-detail-screen.tsx`, `lib/invoices-api.ts`
   - Mobile: `app/invoice-details.tsx`
-- [ ] Build the wholesale matrix per sell product. List sell products from the picker, then load powers with `skuGroupId` or `rangeKey`.
+- [ ] Build the wholesale matrix per sell product. List sell products from the picker, then load powers with `skuGroupId` or `rangeKey`. Skip blocked plano cells when the grid is built from range bounds.
   - Web: `components/wholesale/catalog-wholesale-order-screen.tsx`, `lib/catalog-stock-api.ts`
   - Mobile: `app/wholesale/catalog-order.tsx`, `lib/catalog-stock-api.ts`
 

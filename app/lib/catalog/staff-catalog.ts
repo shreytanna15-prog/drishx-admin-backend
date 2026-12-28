@@ -11,6 +11,7 @@ import { powerShapeWhere, type PowerShape } from "./power-shape";
 import {
   findSkuGroupIdsByLabel,
   loadSkuGroupIdentityByCard,
+  skuGroupCardWhere,
   type SkuGroupIdentity,
 } from "./product-sku-group-identity";
 
@@ -163,7 +164,7 @@ export async function listStaffCatalogPowers(params: {
   if (q && qFilters) {
     const groupIds = await findSkuGroupIdsByLabel(q);
     if (groupIds.length > 0) {
-      qFilters.push({ skuGroupMember: { groupId: { in: groupIds } } });
+      qFilters.push(await skuGroupCardWhere(groupIds));
     }
   }
   const powerPair = q.match(/^([+-]?\d+(?:\.\d+)?)\s*\/\s*([+-]?\d+(?:\.\d+)?)$/);

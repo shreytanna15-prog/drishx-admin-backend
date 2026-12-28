@@ -69,11 +69,17 @@ export async function placeCatalogOrder(input: {
       400
     );
   }
-  const quote = await prisma.lensProductPower.findUnique({
-    where: { id: input.powerId },
-    select: { lensProductVariant: { select: { sellingPrice: true } } },
-  });
-  if (!quote || Number(quote.lensProductVariant.sellingPrice) <= 0) {
+  const [quote, quoteGroup] = await Promise.all([
+    prisma.lensProductPower.findUnique({
+      where: { id: input.powerId },
+      select: { lensProductVariant: { select: { sellingPrice: true } } },
+    }),
+    resolveOrderSkuGroupSnapshot(input.powerId),
+  ]);
+  const quotePrice = quote
+    ? (quoteGroup?.listPairPrice ?? Number(quote.lensProductVariant.sellingPrice))
+    : 0;
+  if (!(quotePrice > 0)) {
     throw new CatalogOrderStockError("A priced catalog power is required.", 400, "POWER_NOT_PRICED");
   }
   if (input.deliveryServiceId) {
@@ -86,7 +92,7 @@ export async function placeCatalogOrder(input: {
   }
   const tierDefinition = await resolveCustomerPricingTier(input.customerId);
   const quoted = computeNegotiatedOrderLine({
-    listPairPrice: Number(quote.lensProductVariant.sellingPrice),
+    listPairPrice: quotePrice,
     pairUnitPrice: input.pairUnitPrice,
     pieceQuantity: input.quantity,
     tier: tierDefinition,
@@ -128,13 +134,13 @@ export async function placeCatalogOrder(input: {
     );
     const lensType = FAMILY_LENS_TYPE[leaf.lensProductVariant.product.family.code];
     if (!lensType) throw new CatalogOrderStockError("Unsupported catalog family.", 400, "FAMILY_UNSUPPORTED");
-    const price = Number(leaf.lensProductVariant.sellingPrice);
-    if (!(price > 0)) {
-      throw new CatalogOrderStockError("A priced catalog power is required.", 400, "POWER_NOT_PRICED");
-    }
     // Single list-price rule (I-10): active group price if present, else variant price.
     // A group/variant price mismatch is data drift, not a dead order.
     const skuGroupSnap = await resolveOrderSkuGroupSnapshot(leaf.id, tx);
+    const price = Number(leaf.lensProductVariant.sellingPrice);
+    if (!skuGroupSnap && !(price > 0)) {
+      throw new CatalogOrderStockError("A priced catalog power is required.", 400, "POWER_NOT_PRICED");
+    }
     const listPairPrice = skuGroupSnap?.listPairPrice ?? price;
     if (!(listPairPrice > 0)) {
       throw new CatalogOrderStockError("Catalog list price is invalid.", 409, "PRICE_CHANGED");

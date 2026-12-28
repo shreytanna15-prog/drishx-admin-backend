@@ -220,6 +220,7 @@ export default function CatalogGroupDetailPage() {
         editable={false}
         stockLeaves={stockLeaves}
         family={{
+          code: product.family.code,
           supportsAdd: product.family.supportsAdd,
           supportsAxis: product.family.supportsAxis,
           supportsEye: product.family.supportsEye,

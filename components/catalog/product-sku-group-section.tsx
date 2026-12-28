@@ -361,6 +361,13 @@ function GroupEditor({
             className={inputClass}
             inputMode="decimal"
           />
+          {selectedGroup?.isActive &&
+          Number(sellingPrice) > 0 &&
+          Number(sellingPrice) !== selectedGroup.sellingPrice ? (
+            <span className="text-xs text-(--brand-text-muted)">
+              Saving updates the selling price of every member range.
+            </span>
+          ) : null}
         </label>
       </div>
 

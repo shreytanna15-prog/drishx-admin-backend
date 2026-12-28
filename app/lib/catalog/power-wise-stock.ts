@@ -42,6 +42,7 @@ import {
   buildAvailableOnlyWorkbook,
   buildPowerWiseFourStateWorkbook,
 } from "@/app/lib/catalog/stock-matrix-workbook";
+import { rangeCardKey } from "@/app/lib/catalog/catalog-range-card";
 import { buildCatalogMatrixPdf } from "@/app/lib/catalog/stock-matrix-pdf";
 import { isProductSkuGroupingEnabled } from "@/app/lib/catalog/product-sku-group-feature-flags";
 import { FROZEN_STOCK_CHECK_STATUSES } from "@/app/lib/catalog/catalog-stock-check-core";
@@ -191,6 +192,8 @@ export async function listPowerWiseProducts(
             cylMin: true,
             cylMax: true,
             axis: true,
+            powerRangeId: true,
+            axisId: true,
             skuGroupMember: {
               select: { group: { select: { id: true, isActive: true } } },
             },
@@ -226,6 +229,17 @@ export async function listPowerWiseProducts(
   const cardMap = new Map<string, PowerWiseProductCard>();
   for (const p of products) {
     const indexValue = p.index?.value != null ? Number(p.index.value) : null;
+    const groupByCard = new Map<string, string>();
+    if (groupingEnabled) {
+      for (const v of p.variants) {
+        if (v.skuGroupMember?.group.isActive) {
+          groupByCard.set(
+            rangeCardKey(v.powerRangeId, v.axisId),
+            v.skuGroupMember.group.id
+          );
+        }
+      }
+    }
     cardMap.set(p.id, {
       productId: p.id,
       name: buildPowerWiseProductName([
@@ -263,10 +277,7 @@ export async function listPowerWiseProducts(
           cylMin: Number(v.cylMin),
           cylMax: Number(v.cylMax),
           axis: v.axis,
-          skuGroupId:
-            groupingEnabled && v.skuGroupMember?.group.isActive
-              ? v.skuGroupMember.group.id
-              : null,
+          skuGroupId: groupByCard.get(rangeCardKey(v.powerRangeId, v.axisId)) ?? null,
         }))
       ),
       leafCount: 0,

@@ -12,6 +12,7 @@
 import { isAllowedCrossCombo } from "../cross-power";
 import { isAllowedCompoundCombo } from "../wholesale-powers";
 import { steppedRange } from "./lens-product-range";
+import { isPlusCompoundSvRange } from "./sv-plano-rule";
 
 const POWER_EPS = 1e-9;
 const POWER_STEP = 0.25;
@@ -51,6 +52,8 @@ export type CatalogMatrixVariantInput = {
 };
 
 export type CatalogMatrixFamilyCaps = {
+  /** Lens family code. SPH × CYL sheets default to SV when omitted. */
+  code?: string | null;
   supportsAdd: boolean;
   supportsAxis: boolean;
   supportsEye: boolean;
@@ -80,6 +83,8 @@ export type CatalogMatrixCell = {
    * (`|CYL| − SPH ≥ 0.25`) — UI must not offer an editable triad there.
    */
   allowed: boolean;
+  /** Set when the SV plus-power plano rule disabled this cell. */
+  planoBlocked?: true;
   variantId: string | null;
   cellKey: CatalogMatrixCellKey;
 };
@@ -135,6 +140,14 @@ function nearlyEqual(a: number, b: number): boolean {
 
 function isPlano(value: number): boolean {
   return Math.abs(value) < POWER_EPS;
+}
+
+/** True when a disabled single-vision cell was blocked by the plano rule. */
+export function isPlanoBlockedMatrixCell(
+  sheetKind: CatalogMatrixSheet["kind"],
+  cell: CatalogMatrixCell | undefined
+): boolean {
+  return sheetKind === "sph-cyl" && cell?.planoBlocked === true;
 }
 
 /** Cross territory: +SPH with −CYL (gap rule applied on Cross sheet only). */
@@ -421,8 +434,10 @@ function coveredCell(
 /** SV-style SPH rows × CYL columns. */
 function buildSphCylSheet(
   group: VariantGroup,
-  familyLabel: string | null
+  familyLabel: string | null,
+  familyCode: string
 ): CatalogMatrixSheet {
+  const blockPlano = isPlusCompoundSvRange(familyCode, group);
   const sphValues = steppedPowersSorted(group.sphMin, group.sphMax);
   const cylValues = uniqueSortedPowers(
     group.variants.flatMap((v) => steppedRange(v.cylMin, v.cylMax))
@@ -451,6 +466,10 @@ function buildSphCylSheet(
         variantCovers(v, sph, cyl)
       );
       // SV single sheet mixes compound + cross quadrants: Style B on +SPH/−CYL.
+      if (blockPlano && (isPlano(sph) || isPlano(cyl))) {
+        cells[column.key] = { ...emptyCell(cellKey, false), planoBlocked: true };
+        continue;
+      }
       const allowed = isCrossQuadrant(sph, cyl)
         ? isAllowedCrossCombo(sph, cyl)
         : true;
@@ -868,6 +887,7 @@ function mergeGroupSheets(input: {
           break;
         }
       }
+      cell ??= sources.map((s) => s.cells[column.key]).find((c) => c?.planoBlocked);
       cells[column.key] =
         cell ??
         emptyCell(
@@ -936,7 +956,9 @@ function buildRangeMatrix(
   if (!family.supportsAdd) {
     const groups = groupVariants(variants);
     return {
-      sheets: groups.map((group) => buildSphCylSheet(group, familyLabel)),
+      sheets: groups.map((group) =>
+        buildSphCylSheet(group, familyLabel, family.code ?? "SV")
+      ),
     };
   }
 

@@ -199,8 +199,16 @@ export default function StockCheckMatrixPage() {
                 disabled={cancelBusy}
                 onClick={() => {
                   setCancelBusy(true);
+                  setExportError(null);
                   void cancelCatalogStockCheckRequest(sheetSession.id)
-                    .then(() => loadSheetSession())
+                    .then(() => Promise.all([load(), loadSheetSession()]))
+                    .catch((err) =>
+                      setExportError(
+                        err instanceof AdminApiError
+                          ? err.message
+                          : "Failed to cancel freeze."
+                      )
+                    )
                     .finally(() => setCancelBusy(false));
                 }}
               >

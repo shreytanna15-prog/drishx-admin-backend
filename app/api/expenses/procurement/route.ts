@@ -280,6 +280,7 @@ export async function POST(req: NextRequest) {
                   variantId: received.variantId,
                   purchasePrice: parsedCostPrice,
                   sellingPrice: parsedSellingPrice,
+                  quantity: parsedQty,
                 },
               ],
               session.userId

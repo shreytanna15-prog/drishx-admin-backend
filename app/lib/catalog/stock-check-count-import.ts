@@ -22,6 +22,7 @@ import {
   parseStockCheckCountWorkbookMeta,
   planStockCheckCountAdjustments,
   StockMatrixWorkbookError,
+  stockCheckWorkbookLayoutMatches,
 } from "@/app/lib/catalog/stock-matrix-workbook";
 
 export type StockCheckImportReportLine = {
@@ -67,10 +68,11 @@ export async function importStockCheckCountWorkbook(input: {
     product.color?.name,
   ]);
 
-  let parsed;
+  let meta;
   try {
+    const sheetMeta = await parseStockCheckCountWorkbookMeta(input.buffer);
+    meta = sheetMeta;
     if (data.skuGroupId) {
-      const sheetMeta = await parseStockCheckCountWorkbookMeta(input.buffer);
       const memberIds = new Set(data.variants.map((v) => v.id));
       const member = product.variants.find(
         (v) => v.id === sheetMeta.variantId && memberIds.has(v.id)
@@ -89,15 +91,12 @@ export async function importStockCheckCountWorkbook(input: {
         });
       }
     }
-    parsed = await parseStockCheckCountWorkbook(input.buffer, data.matrix);
   } catch (err) {
     if (err instanceof StockMatrixWorkbookError) {
       throw new PowerWiseStockError(err.message, 400, err.code);
     }
     throw err;
   }
-
-  const { meta, cells } = parsed;
 
   if (meta.productId !== input.productId) {
     throw new PowerWiseStockError(
@@ -128,6 +127,24 @@ export async function importStockCheckCountWorkbook(input: {
       400,
       "NAME_MISMATCH"
     );
+  }
+
+  if (!(await stockCheckWorkbookLayoutMatches(input.buffer, data.matrix, meta))) {
+    throw new PowerWiseStockError(
+      "This sheet's layout changed after the workbook was exported. Export a new file and enter the counts again.",
+      409,
+      "LAYOUT_CHANGED"
+    );
+  }
+
+  let cells;
+  try {
+    ({ cells } = await parseStockCheckCountWorkbook(input.buffer, data.matrix));
+  } catch (err) {
+    if (err instanceof StockMatrixWorkbookError) {
+      throw new PowerWiseStockError(err.message, 400, err.code);
+    }
+    throw err;
   }
 
   const { toApply, skipped: skippedPlan } = planStockCheckCountAdjustments(

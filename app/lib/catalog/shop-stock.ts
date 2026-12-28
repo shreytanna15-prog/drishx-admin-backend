@@ -4,9 +4,11 @@ import { getCatalogReservedForPowers } from "@/app/lib/catalog/catalog-stock-pos
 import { paginateAvailable } from "./shop-stock-pagination";
 import { powerShapeWhere, type PowerShape } from "./power-shape";
 import { parseRangeCardKey } from "./catalog-range-card";
+import { isBlockedSvPlanoLeaf } from "./sv-plano-rule";
 import {
   findSkuGroupIdsByLabel,
   loadSkuGroupIdentityByVariant,
+  skuGroupCardWhere,
 } from "./product-sku-group-identity";
 
 export { paginateAvailable } from "./shop-stock-pagination";
@@ -60,6 +62,10 @@ export type ShopPowerRow = Prisma.LensProductPowerGetPayload<{
         id: true;
         name: true;
         sellingPrice: true;
+        sphMin: true;
+        sphMax: true;
+        cylMin: true;
+        cylMax: true;
         axis: true;
         eye: true;
         addition: { select: { value: true } };
@@ -88,6 +94,10 @@ export const SHOP_POWER_SELECT = {
       id: true,
       name: true,
       sellingPrice: true,
+      sphMin: true,
+      sphMax: true,
+      cylMin: true,
+      cylMax: true,
       axis: true,
       eye: true,
       addition: { select: { value: true } },
@@ -124,10 +134,15 @@ export type ShopPowerItem = {
   available: number;
 };
 
+export function sellableShopPowerRows(rows: ShopPowerRow[]): ShopPowerRow[] {
+  return rows.filter((row) => !isBlockedSvPlanoLeaf(row.lensProductVariant, row.sph, row.cyl));
+}
+
 /** Shared row → DTO mapping for the public catalog (listing + related). */
 export async function serializeShopPowerRows(
-  rows: ShopPowerRow[]
+  allRows: ShopPowerRow[]
 ): Promise<ShopPowerItem[]> {
+  const rows = sellableShopPowerRows(allRows);
   const [reserved, groups] = await Promise.all([
     getCatalogReservedForPowers(rows.map((row) => row.id)),
     loadSkuGroupIdentityByVariant(rows.map((row) => row.lensProductVariant.id)),
@@ -187,10 +202,11 @@ export async function listShopCatalogPowers(params: {
   if (q && qFilters) {
     const groupIds = await findSkuGroupIdsByLabel(q);
     if (groupIds.length > 0) {
-      qFilters.push({ skuGroupMember: { groupId: { in: groupIds } } });
+      qFilters.push(await skuGroupCardWhere(groupIds));
     }
   }
   const skuGroupId = params.skuGroupId?.trim();
+  const groupWhere = skuGroupId ? await skuGroupCardWhere([skuGroupId]) : null;
   const range = params.rangeKey?.trim() ? parseRangeCardKey(params.rangeKey.trim()) : null;
   const powerPair = q?.match(/^([+-]?\d+(?:\.\d+)?)\s*\/\s*([+-]?\d+(?:\.\d+)?)$/);
   const singlePower = !powerPair && q && /^[+-]?\d+(?:\.\d+)?$/.test(q) ? Number(q) : null;
@@ -213,9 +229,7 @@ export async function listShopCatalogPowers(params: {
     quantity: { gt: 0 },
     lensProductVariant: {
       isActive: true,
-      ...(skuGroupId
-        ? { skuGroupMember: { groupId: skuGroupId, group: { isActive: true } } }
-        : {}),
+      ...(groupWhere ? { AND: [groupWhere] } : {}),
       ...(range ? { powerRangeId: range.powerRangeId, axisId: range.axisId } : {}),
       product: {
         isActive: true,

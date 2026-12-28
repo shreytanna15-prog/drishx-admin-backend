@@ -6,6 +6,7 @@ import { getCompanyFinanceSettings, resolveProductTax } from "./company-settings
 import { resolvePlaceOfSupply } from "./place-of-supply";
 import { roundMoney } from "./tax-calc";
 import { resolveOrderSkuGroupSnapshots } from "@/app/lib/catalog/product-sku-group-order-snapshot";
+import { assertSellableCatalogPower } from "@/app/lib/catalog/catalog-order-stock";
 
 const FAMILY_TYPE: Record<string, string> = { SV: "single-vision", KT: "kryptok", V2: "progressive" };
 
@@ -46,6 +47,7 @@ export async function quoteAdminCatalogCart(input: {
     if (!leaf || !leaf.lensProductVariant.isActive || !leaf.lensProductVariant.product.isActive) {
       throw new NegotiatedPriceError("Catalog power is unavailable.", "POWER_NOT_FOUND", 404);
     }
+    assertSellableCatalogPower(leaf);
     const variant = leaf.lensProductVariant;
     if (!FAMILY_TYPE[variant.product.family.code]) {
       throw new NegotiatedPriceError("Unsupported catalog family.", "FAMILY_UNSUPPORTED", 400);

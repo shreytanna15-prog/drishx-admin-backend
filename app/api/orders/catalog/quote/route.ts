@@ -3,6 +3,7 @@ import { getSessionOrUnauthorized } from "@/app/lib/session-auth";
 import { isAdminOrderNegotiationEnabled } from "@/app/lib/finance/admin-order-negotiate-feature-flags";
 import { quoteAdminCatalogCart } from "@/app/lib/finance/quote-admin-catalog-cart";
 import { NegotiatedPriceError } from "@/app/lib/finance/negotiate-line-math";
+import { CatalogOrderStockError } from "@/app/lib/catalog/catalog-order-stock";
 import { CatalogQuoteSchema, validationErrorBody } from "@/app/lib/catalog/catalog-order-schemas";
 
 export async function POST(req: NextRequest) {
@@ -43,7 +44,7 @@ export async function POST(req: NextRequest) {
     });
     return NextResponse.json(await quoteAdminCatalogCart({ customerId, lines }));
   } catch (error) {
-    if (error instanceof NegotiatedPriceError) {
+    if (error instanceof NegotiatedPriceError || error instanceof CatalogOrderStockError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     }
     console.error("POST /api/orders/catalog/quote", error);

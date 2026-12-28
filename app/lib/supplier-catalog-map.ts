@@ -19,7 +19,11 @@ import {
   type AuditActor,
   type AuditRequestContext,
 } from "./audit";
-import { resolveCatalogStockPower } from "./catalog/catalog-stock-adjustment";
+import {
+  CatalogStockAdjustmentError,
+  resolveCatalogStockPower,
+} from "./catalog/catalog-stock-adjustment";
+import { PLANO_NOT_ALLOWED } from "./catalog/sv-plano-rule";
 import { normalizeStockPower } from "./catalog/lens-product-stock-core";
 
 /** Supabase pooler often hits Prisma’s default 5s interactive-txn wait (P2028). */
@@ -650,6 +654,24 @@ export type ResolveReceiveRowResult =
     };
 
 export async function resolveReceiveRow(
+  input: ResolveReceiveRowInput
+): Promise<ResolveReceiveRowResult> {
+  try {
+    return await resolveReceiveRowInner(input);
+  } catch (error) {
+    if (error instanceof CatalogStockAdjustmentError && error.code === PLANO_NOT_ALLOWED) {
+      return {
+        resolved: false,
+        unresolved: true,
+        externalName: input.productLabel?.trim() || null,
+        reason: error.message,
+      };
+    }
+    throw error;
+  }
+}
+
+async function resolveReceiveRowInner(
   input: ResolveReceiveRowInput
 ): Promise<ResolveReceiveRowResult> {
   const ensure = input.ensurePower !== false;

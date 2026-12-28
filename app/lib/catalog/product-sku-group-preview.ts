@@ -52,7 +52,7 @@ export async function previewProductSkuGroup(
 ): Promise<SkuGroupPreview> {
   const product = await prisma.lensProduct.findUnique({
     where: { id: productId },
-    select: { id: true },
+    select: { id: true, family: { select: { code: true } } },
   });
   if (!product) {
     throw new ProductSkuGroupError("Product not found.", 404, "NOT_FOUND");
@@ -159,6 +159,7 @@ export async function previewProductSkuGroup(
     cylMin: num(v.cylMin),
     cylMax: num(v.cylMax),
     axis: v.axis,
+    familyCode: product.family.code,
   }));
 
   const index = buildSkuGroupCellIndex(members);
@@ -168,10 +169,10 @@ export async function previewProductSkuGroup(
   let cylMin = Infinity;
   let cylMax = -Infinity;
   for (const m of members) {
-    sphMin = Math.min(sphMin, m.sphMin);
-    sphMax = Math.max(sphMax, m.sphMax);
-    cylMin = Math.min(cylMin, m.cylMin);
-    cylMax = Math.max(cylMax, m.cylMax);
+    sphMin = Math.min(sphMin, m.sphMin, m.sphMax);
+    sphMax = Math.max(sphMax, m.sphMin, m.sphMax);
+    cylMin = Math.min(cylMin, m.cylMin, m.cylMax);
+    cylMax = Math.max(cylMax, m.cylMin, m.cylMax);
   }
 
   const sphValues = steppedRange(sphMin, sphMax, PRODUCT_SKU_GROUP_POWER_STEP);

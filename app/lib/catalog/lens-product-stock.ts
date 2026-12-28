@@ -134,6 +134,7 @@ export async function getCatalogProductMatrixStock(
   }
 
   const family: CatalogMatrixFamilyCaps & { name: string } = {
+    code: product.family.code,
     name: product.family.name,
     supportsAdd: product.family.supportsAdd,
     supportsAxis: product.family.supportsAxis,
@@ -184,6 +185,7 @@ export async function saveCatalogProductMatrixRules(input: {
   const variantById = new Map(product.variants.map((v) => [v.id, v]));
 
   const family: CatalogMatrixFamilyCaps = {
+    code: product.family.code,
     supportsAdd: product.family.supportsAdd,
     supportsAxis: product.family.supportsAxis,
     supportsEye: product.family.supportsEye,

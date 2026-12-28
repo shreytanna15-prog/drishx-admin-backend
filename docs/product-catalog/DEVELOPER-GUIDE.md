@@ -225,13 +225,35 @@ Catalog list identity is query-time collapse in `app/lib/catalog/catalog-range-c
 | Module | Role |
 |--------|------|
 | `product-sku-group-name.ts` | Client-safe generated group name and stored-name rules |
-| `product-sku-group-identity.ts` | Batch loader for active group `id`, `label`, `sellingPrice` |
+| `product-sku-group-identity.ts` | Batch loader for active group `id`, `label`, `sellingPrice`, resolved through the range card. `skuGroupCardWhere` filters every child of a group's cards |
 | `catalog-sell-product.ts` | `collapseToSellProducts`: active groups plus ungrouped range cards |
-| `range-card-write.ts` | Single writer for range card prices and status, used by edit and intake |
+| `range-card-write.ts` | Single writer for range card prices and status, used by edit and intake. Also holds `assertNoOpenStockCheck` |
 | `product-sku-group-picker.ts` / `product-sku-group-resolve.ts` | `view=sell` picker and `groupId` / `rangeKey` resolve |
 | `power-wise-stock-core.ts` | `resolveStockSheet`: `sku-group:<id>` for grouped variants |
 
+`GET /api/admin/catalog/sku-groups` (`listAllProductSkuGroups`) lists every group with `q`, `status`, `page`, and `limit`. Resolve accepts `noAddition: true` for the child without ADD.
+
+| Error code | Meaning |
+|------------|---------|
+| `STOCK_CHECK_OPEN` | Group change, or a new child on an existing range card, while that sheet is being counted |
+| `ACTIVE_GROUP_LOCK` | Selling price or deactivation on an active group member; skipped when grouping is off |
+| `CONFLICTING_RANGE_PRICE` | One intake sets different selling prices on one range card. Purchase costs are averaged by quantity |
+| `LAYOUT_CHANGED` | Stock check workbook `layoutHash` no longer matches the sheet |
+| `SHEET_CHANGED` | `expectedGroupKey` on a stock check start no longer matches the resolved sheet |
+| `POWER_NOT_PRICED` | Resolved ungrouped SKU has no selling price |
+| `PLANO_NOT_ALLOWED` | Blocked SV plano cell (see 5.6) |
+
 Ops details are in [../product-grouping/runbook.md](../product-grouping/runbook.md). Web and mobile work is in [../product-grouping/client-followups.md](../product-grouping/client-followups.md).
+
+### 5.6 SV plus-power plano rule
+
+`sv-plano-rule.ts` is client-safe. `isPlusCompoundSvRange(familyCode, bounds)` is true for `SV` when the normalized SPH band is plus (low ≥ 0, high > 0) and the CYL band has a non-zero value. `isBlockedSvPlanoCell` blocks cells on such ranges where SPH or CYL is 0.
+
+- `buildSkuGroupCellIndex` skips blocked cells when members carry `familyCode`. Pass it from every caller.
+- `buildSphCylSheet` marks them `allowed: false`. Pass `code` in `CatalogMatrixFamilyCaps`; it defaults to `SV`.
+- `ensureCatalogPowerLeaf` and `resolveCatalogStockPower` refuse to create new blocked leaves.
+- `shop-stock.ts`, `related-powers.ts`, `alternate-power-suggestions.ts`, and `selectable-range.ts` exclude them.
+- `assertSellableCatalogPower` in `catalog-order-stock.ts` guards cart, quote, orders, wholesale batches, change requests, and alternate acceptance. `lockCatalogOrderPower` stays unguarded so existing orders can be picked or cancelled.
 
 ---
 
@@ -241,6 +263,7 @@ Ops details are in [../product-grouping/runbook.md](../product-grouping/runbook.
 |------|-------|--------|
 | Attributes | `/inventory/attributes` | Tabs for all masters + Power range |
 | Catalog | `/inventory/products-catalog` | **Flat** = one row per active group, plus parent → range × axis for ungrouped ranges. **Grid** = parent browse cards listing groups and ungrouped ranges. |
+| Product Groups | `/inventory/product-groups` | All groups with search, All / Active / Draft filter, and paging. Rows open the group detail page; the product name opens the Grouping tab |
 | Group detail | `/inventory/products-catalog/groups/[groupId]` | Group name, price, member ranges, price edit, combined matrix |
 | New | `/inventory/products-catalog/new` | Parent attrs (Family/Base required); multi ranges; live preview |
 | Parent hub | `/inventory/products-catalog/[id]` | Tabs: Overview, Ranges (default), Matrix, Add range, Grouping. Ranges tab is one expandable row per active group and one row per ungrouped range × axis. Hub subtitle counts groups and ungrouped ranges. `?tab=` in URL. Missing/invalid tab → Ranges. `?axis=` without tab opens Matrix. Matrix sheet title click sets `?tab=matrix&axis=`. Matrix still uses ADD/eye columns. Grouping save/activate/deactivate/delete refetches the parent |
@@ -273,7 +296,7 @@ Match current inventory catalog look — do not invent a new visual system.
 
 ### 6.2 Matrix
 
-`buildCatalogMatrix` in `catalog-matrix.ts` (0.25 steps, family sheets) — no per-cell API. Each sheet: `stubColumns`, `dataAxis`, `dataColumns`. Cells carry `present` + `allowed` (`allowed: false` = Cross Style B gap-fail / disabled triad). Panel stacks sheets Excel-like; freezes stubs; **one sheet per axis** (largest first); SPH/CYL via `comparePowerMagnitude` (abs ascending); Compound/Cross CYL-major. Pass `familyLabel` for sheet titles. `CatalogMatrixPanel` renders Current/Threshold/Target boxes; pass `editable` when stock leaf rules can save.
+`buildCatalogMatrix` in `catalog-matrix.ts` (0.25 steps, family sheets) — no per-cell API. Each sheet: `stubColumns`, `dataAxis`, `dataColumns`. Cells carry `present` + `allowed` (`allowed: false` = Cross Style B gap-fail, blocked SV plano, or disabled triad). Panel stacks sheets Excel-like; freezes stubs; **one sheet per axis** (largest first); SPH/CYL via `comparePowerMagnitude` (abs ascending); Compound/Cross CYL-major. Pass `familyLabel` for sheet titles. `CatalogMatrixPanel` renders Current/Threshold/Target boxes; pass `editable` when stock leaf rules can save.
 
 When variants carry `skuGroupId` and `skuGroupLabel`, `buildCatalogMatrix` merges sheets of the same group, kind, and axis into one sheet titled with the group name. Each cell keeps its own `variantId`, and cells outside every member range are disabled. Other axes and kinds stay as separate blocks.
 

@@ -8,7 +8,7 @@ import {
   type AuditRequestContext,
 } from "@/app/lib/audit";
 import type { SessionPayload } from "@/app/lib/auth";
-import { CatalogOrderStockError } from "@/app/lib/catalog/catalog-order-stock";
+import { assertSellableCatalogPower, CatalogOrderStockError } from "@/app/lib/catalog/catalog-order-stock";
 
 const EDITABLE_STATUSES: OrderStatus[] = [
   OrderStatus.PENDING, OrderStatus.PICKING,
@@ -39,11 +39,25 @@ export async function requestOrderModification(input: {
     }
     const power = await tx.lensProductPower.findUnique({
       where: { id: powerId },
-      select: { lensProductVariant: { select: { isActive: true, product: { select: { isActive: true } } } } },
+      select: {
+        sph: true,
+        cyl: true,
+        lensProductVariant: {
+          select: {
+            isActive: true,
+            sphMin: true,
+            sphMax: true,
+            cylMin: true,
+            cylMax: true,
+            product: { select: { isActive: true, family: { select: { code: true } } } },
+          },
+        },
+      },
     });
     if (!power?.lensProductVariant.isActive || !power.lensProductVariant.product.isActive) {
       throw new CatalogOrderStockError("The requested catalog power is unavailable.", 400, "POWER_UNAVAILABLE");
     }
+    assertSellableCatalogPower(power);
     const created = await tx.orderModificationRequest.create({
       data: {
         orderId: order.id, requestedById: input.session.userId,

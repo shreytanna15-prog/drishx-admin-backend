@@ -21,7 +21,7 @@
     "test:power-wise-unit": "tsx --test app/lib/catalog/power-wise-stock.test.ts app/lib/admin-nav-active.test.ts",
     "test:power-wise-integration": "tsx --test app/lib/catalog/power-wise-stock.integration.test.ts",
     "test:power-wise-e2e": "node scripts/e2e-power-wise-stock.mjs",
-    "test:sku-group-unit": "tsx --test app/lib/catalog/product-sku-group-sell.test.ts app/lib/catalog/product-sku-group-cell-index.test.ts app/lib/catalog/product-sku-group-activate.test.ts app/lib/catalog/product-sku-group-snap.test.ts app/lib/catalog/product-sku-group-preview.test.ts app/lib/catalog/product-sku-group-feature-flags.test.ts app/lib/catalog/product-sku-group-picker.test.ts app/lib/order-catalog-display.test.ts app/lib/catalog/place-catalog-order.test.ts",
+    "test:sku-group-unit": "tsx --test app/lib/catalog/sv-plano-rule.test.ts app/lib/catalog/grouping-fixes.test.ts app/lib/catalog/product-sku-group-sell.test.ts app/lib/catalog/product-sku-group-cell-index.test.ts app/lib/catalog/product-sku-group-activate.test.ts app/lib/catalog/product-sku-group-snap.test.ts app/lib/catalog/product-sku-group-preview.test.ts app/lib/catalog/product-sku-group-feature-flags.test.ts app/lib/catalog/product-sku-group-picker.test.ts app/lib/order-catalog-display.test.ts app/lib/catalog/place-catalog-order.test.ts",
     "test:sku-group-integration": "tsx --test app/lib/catalog/product-sku-group.integration.test.ts",
     "test:sku-group-e2e": "node scripts/e2e-product-sku-group.mjs",
     "test:smoke": "playwright test",

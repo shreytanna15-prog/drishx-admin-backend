@@ -4,6 +4,7 @@
  */
 
 import { steppedRange } from "./lens-product-range";
+import { isPlusCompoundSvRange } from "./sv-plano-rule";
 
 export const PRODUCT_SKU_GROUP_POWER_STEP = 0.25;
 
@@ -16,6 +17,8 @@ export type SkuGroupMemberBounds = {
   cylMax: number;
   /** Null / undefined → axis key "NA". */
   axis?: number | null;
+  /** Lens family code; enables the SV plano rule. */
+  familyCode?: string | null;
 };
 
 export type SkuGroupCellHit = {
@@ -74,8 +77,11 @@ export function buildSkuGroupCellIndex(
       Number(member.cylMax),
       PRODUCT_SKU_GROUP_POWER_STEP
     );
+    const blockPlano = isPlusCompoundSvRange(member.familyCode, member);
     for (const sph of sphs) {
+      if (blockPlano && sph === 0) continue;
       for (const cyl of cyls) {
+        if (blockPlano && cyl === 0) continue;
         const key = cellKey(axisKey, sph, cyl);
         const existing = map.get(key);
         if (existing && existing !== member.variantId) {

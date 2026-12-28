@@ -24,6 +24,7 @@ import {
 } from "./product-sku-group-identity";
 import { storedSkuGroupName } from "./product-sku-group-name";
 import {
+  assertNoOpenStockCheck,
   lockLensProduct,
   replaceSkuGroupMembers,
   syncSkuGroupMembership,
@@ -134,9 +135,10 @@ export function serializeGroup(group: GroupRow) {
   };
 }
 
-function memberActivateInput(v: MemberVariant): ActivateMemberInput {
+function memberActivateInput(v: MemberVariant, familyCode: string): ActivateMemberInput {
   return {
     variantId: v.id,
+    familyCode,
     productId: v.productId,
     skuCode: v.skuCode,
     sphMin: num(v.sphMin),
@@ -185,46 +187,6 @@ function snapshotOf(group: GroupRow) {
   };
 }
 
-async function assertNoOpenStockCheck(
-  tx: Tx,
-  productId: string,
-  variants: Array<{ id: string; powerRangeId: string; axisId: string | null }>,
-  groupId?: string
-) {
-  if (variants.length === 0) return;
-  const cards = new Set(variants.map(cardOf));
-  const sessions = await tx.catalogStockCheckSession.findMany({
-    where: {
-      status: { in: ["OPEN", "SUBMITTED", "RESOLVING"] },
-      OR: [{ productId }, { productId: null }],
-    },
-    select: { publicId: true, groupKey: true, seedVariantId: true, productId: true },
-  });
-  if (sessions.length === 0) return;
-  const seeds = await tx.lensProductVariant.findMany({
-    where: {
-      id: { in: sessions.flatMap((s) => (s.seedVariantId ? [s.seedVariantId] : [])) },
-      productId,
-    },
-    select: { id: true, powerRangeId: true, axisId: true },
-  });
-  const seedCard = new Map(seeds.map((s) => [s.id, cardOf(s)]));
-  for (const s of sessions) {
-    const card = s.seedVariantId ? seedCard.get(s.seedVariantId) : undefined;
-    const hit =
-      (groupId && s.groupKey === `sku-group:${groupId}`) ||
-      (card && cards.has(card)) ||
-      (s.productId === productId && !s.seedVariantId);
-    if (hit) {
-      throw new ProductSkuGroupError(
-        `Stock check ${s.publicId} is still open on one of these ranges. Finish or cancel it before changing this group.`,
-        409,
-        "STOCK_CHECK_OPEN"
-      );
-    }
-  }
-}
-
 async function otherActiveGroups(tx: Tx, productId: string, groupId: string) {
   const groups = await tx.productSkuGroup.findMany({
     where: { productId, isActive: true, id: { not: groupId } },
@@ -234,7 +196,7 @@ async function otherActiveGroups(tx: Tx, productId: string, groupId: string) {
     id: g.id,
     label: labelOf(g),
     members: collapseMembersToRangeGrain(
-      g.members.map((m) => memberActivateInput(m.variant))
+      g.members.map((m) => memberActivateInput(m.variant, g.product.family.code))
     ),
   }));
 }
@@ -247,6 +209,7 @@ async function assertActivatable(
     sellingPrice: number;
     primaryVariantId: string | null;
     members: MemberVariant[];
+    familyCode: string;
     message: string;
   }
 ) {
@@ -262,7 +225,7 @@ async function assertActivatable(
     sellingPrice: args.sellingPrice,
     primaryVariantId: args.primaryVariantId,
     productVariants,
-    members: args.members.map(memberActivateInput),
+    members: args.members.map((m) => memberActivateInput(m, args.familyCode)),
     otherActiveGroups: others,
   });
   if (!check.ok) {
@@ -286,6 +249,137 @@ export async function listProductSkuGroups(productId: string) {
     orderBy: { createdAt: "asc" },
   });
   return groups.map(serializeGroup);
+}
+
+export type SkuGroupListStatus = "all" | "active" | "draft";
+
+export type SkuGroupListItem = {
+  id: string;
+  label: string;
+  productId: string;
+  productName: string;
+  family: string;
+  sellingPrice: number;
+  rangeCount: number;
+  status: "active" | "draft";
+  updatedAt: string;
+};
+
+const attrSelect = { select: { code: true, name: true } } as const;
+
+const groupListSelect = {
+  id: true,
+  productId: true,
+  name: true,
+  sellingPrice: true,
+  isActive: true,
+  updatedAt: true,
+  product: {
+    select: {
+      family: attrSelect,
+      base: attrSelect,
+      material: attrSelect,
+      index: attrSelect,
+      color: attrSelect,
+      coating: attrSelect,
+      diameter: attrSelect,
+      progressiveType: attrSelect,
+    },
+  },
+  members: {
+    select: {
+      variant: {
+        select: {
+          powerRangeId: true,
+          axisId: true,
+          sphMin: true,
+          sphMax: true,
+          cylMin: true,
+          cylMax: true,
+          axis: true,
+        },
+      },
+    },
+  },
+} satisfies Prisma.ProductSkuGroupSelect;
+
+/** Every SKU group across products, newest change first. */
+export async function listAllProductSkuGroups(params: {
+  q?: string;
+  status?: SkuGroupListStatus;
+  page?: number;
+  limit?: number;
+}) {
+  const page = Number.isFinite(params.page) ? Math.max(1, Math.floor(params.page!)) : 1;
+  const limit = Number.isFinite(params.limit)
+    ? Math.min(100, Math.max(1, Math.floor(params.limit!)))
+    : 20;
+  const needle = params.q?.trim().slice(0, 100).toLowerCase() ?? "";
+  const where: Prisma.ProductSkuGroupWhereInput =
+    params.status === "active"
+      ? { isActive: true }
+      : params.status === "draft"
+        ? { isActive: false }
+        : {};
+  const orderBy: Prisma.ProductSkuGroupOrderByWithRelationInput[] = [
+    { updatedAt: "desc" },
+    { id: "asc" },
+  ];
+
+  const toRow = (g: Prisma.ProductSkuGroupGetPayload<{ select: typeof groupListSelect }>) => {
+    const p = g.product;
+    const attrs = [
+      p.family,
+      p.progressiveType,
+      p.base,
+      p.material,
+      p.index,
+      p.color,
+      p.coating,
+      p.diameter,
+    ].flatMap((a) => (a ? [a] : []));
+    const members = g.members.map((m) => m.variant);
+    const item: SkuGroupListItem = {
+      id: g.id,
+      label: skuGroupLabelFor(g.name, p, members),
+      productId: g.productId,
+      productName: attrs.map((a) => a.code).join(" · "),
+      family: p.family.code,
+      sellingPrice: num(g.sellingPrice),
+      rangeCount: new Set(members.map(cardOf)).size,
+      status: g.isActive ? "active" : "draft",
+      updatedAt: g.updatedAt.toISOString(),
+    };
+    return { item, attrs };
+  };
+
+  let items: SkuGroupListItem[];
+  let total: number;
+  if (needle) {
+    // Generated labels are not stored, so search matches in memory.
+    const rows = await prisma.productSkuGroup.findMany({ where, orderBy, select: groupListSelect });
+    const hits = rows.flatMap((g) => {
+      const { item, attrs } = toRow(g);
+      const values = [item.label, item.productName, ...attrs.flatMap((a) => [a.code, a.name])];
+      return values.some((v) => v.toLowerCase().includes(needle)) ? [item] : [];
+    });
+    total = hits.length;
+    items = hits.slice((page - 1) * limit, page * limit);
+  } else {
+    const [count, rows] = await Promise.all([
+      prisma.productSkuGroup.count({ where }),
+      prisma.productSkuGroup.findMany({
+        where,
+        orderBy,
+        skip: (page - 1) * limit,
+        take: limit,
+        select: groupListSelect,
+      }),
+    ]);
+    total = count;
+    items = rows.map((g) => toRow(g).item);
+  }
+  return { items, page, limit, hasMore: page * limit < total, total };
 }
 
 export async function getProductSkuGroupById(groupId: string) {
@@ -345,6 +439,37 @@ export async function upsertProductSkuGroup(input: UpsertSkuGroupInput) {
     );
   }
   return saveProductSkuGroup({ ...input, groupId: existing[0]?.id });
+}
+
+/** Set the selling price on every child of the given range cards and audit it. */
+async function repriceSkuGroupCards(
+  tx: Tx,
+  args: {
+    group: GroupRow;
+    cards: Set<string>;
+    variants: Array<{ id: string; powerRangeId: string; axisId: string | null }>;
+    sellingPrice: number;
+    actor?: SkuGroupActor;
+  }
+) {
+  const ids = args.variants.filter((v) => args.cards.has(cardOf(v))).map((v) => v.id);
+  await tx.lensProductVariant.updateMany({
+    where: { id: { in: ids } },
+    data: { sellingPrice: dec(args.sellingPrice) },
+  });
+  await auditGroup(
+    tx,
+    args.actor,
+    "PRODUCT_SKU_GROUP_PRICE_UPDATED",
+    args.group.id,
+    `SKU group price updated: ${labelOf(args.group)}`,
+    {
+      productId: args.group.productId,
+      before: num(args.group.sellingPrice),
+      after: args.sellingPrice,
+      variantIds: ids,
+    }
+  );
 }
 
 async function saveProductSkuGroup(input: UpsertSkuGroupInput) {
@@ -480,12 +605,25 @@ async function saveProductSkuGroup(input: UpsertSkuGroupInput) {
           existing.id
         );
       }
+      let validated = members;
+      if (Math.abs(num(existing.sellingPrice) - input.sellingPrice) >= 0.005) {
+        await repriceSkuGroupCards(tx, {
+          group: existing,
+          cards: cardSet,
+          variants: all,
+          sellingPrice: input.sellingPrice,
+          actor: input.actor,
+        });
+        const price = dec(input.sellingPrice);
+        validated = members.map((m) => ({ ...m, sellingPrice: price }));
+      }
       await assertActivatable(tx, {
         groupId: existing.id,
         productId: input.productId,
         sellingPrice: input.sellingPrice,
         primaryVariantId,
-        members,
+        members: validated,
+        familyCode: product.family.code,
         message: "Cannot update an active group with invalid membership/prices.",
       });
     }
@@ -591,6 +729,7 @@ export async function activateProductSkuGroupById(
       sellingPrice: num(group.sellingPrice),
       primaryVariantId,
       members,
+      familyCode: group.product.family.code,
       message: "GROUP_NOT_ACTIVATABLE",
     });
     const row = await tx.productSkuGroup.update({
@@ -673,23 +812,12 @@ export async function updateProductSkuGroupPrice(
       where: { productId: group.productId },
       select: { id: true, powerRangeId: true, axisId: true },
     });
-    const ids = variants.filter((v) => cards.has(cardOf(v))).map((v) => v.id);
-    await tx.lensProductVariant.updateMany({
-      where: { id: { in: ids } },
-      data: { sellingPrice: dec(sellingPrice) },
-    });
-    const row = await tx.productSkuGroup.update({
+    await repriceSkuGroupCards(tx, { group, cards, variants, sellingPrice, actor });
+    return tx.productSkuGroup.update({
       where: { id: groupId },
       data: { sellingPrice: dec(sellingPrice) },
       include: groupInclude,
     });
-    await auditGroup(tx, actor, "PRODUCT_SKU_GROUP_PRICE_UPDATED", groupId, `SKU group price updated: ${labelOf(row)}`, {
-      productId: row.productId,
-      before: num(group.sellingPrice),
-      after: sellingPrice,
-      variantIds: ids,
-    });
-    return row;
   });
   return serializeGroup(updated);
 }
@@ -760,7 +888,7 @@ export async function listUnhealthyActiveSkuGroups() {
     groups.map((g) => [
       g.id,
       collapseMembersToRangeGrain(
-        g.members.filter((m) => m.variant.isActive).map((m) => memberActivateInput(m.variant))
+        g.members.filter((m) => m.variant.isActive).map((m) => memberActivateInput(m.variant, g.product.family.code))
       ),
     ])
   );

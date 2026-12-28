@@ -3,6 +3,8 @@
  * Pure helpers so the 0.25 grid logic is unit-testable.
  */
 
+import { isPlusCompoundSvRange } from "./sv-plano-rule";
+
 const POWER_STEP = 0.25;
 
 /** Inclusive 0.25 grid from min to max (floats rounded to 2dp). */
@@ -29,8 +31,13 @@ export function selectableRangeFromVariant(input: {
   cylMax: number;
   hasAddition: boolean;
 }): SelectableRangePayload {
-  const sph = buildPowerOptions(input.sphMin, input.sphMax);
-  const cylOptions = buildPowerOptions(input.cylMin, input.cylMax);
+  const blockPlano = isPlusCompoundSvRange(input.familyCode, input);
+  const options = (min: number, max: number) => {
+    const values = buildPowerOptions(min, max);
+    return blockPlano ? values.filter((value) => value !== 0) : values;
+  };
+  const sph = options(input.sphMin, input.sphMax);
+  const cylOptions = options(input.cylMin, input.cylMax);
   // A rectangle whose CYL span is just 0 has no CYL axis, matching the legacy
   // range payload (null = no cylinder choices).
   const cyl =
