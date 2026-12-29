@@ -25,12 +25,12 @@ function Field({
   className?: string;
 }) {
   return (
-    <div className={className}>
-      <label className="mb-1 block text-xs font-semibold text-(--brand-label)">
+    <label className={`block ${className}`}>
+      <span className="mb-1 block text-xs font-semibold text-(--brand-label)">
         {label}
-      </label>
+      </span>
       {children}
-    </div>
+    </label>
   );
 }
 
@@ -159,6 +159,28 @@ export default function FinanceSettingsPage() {
                     onChange={(e) => set("addressLine1", e.target.value || null)}
                   />
                 </Field>
+                <Field label="Address line 2" className="sm:col-span-2">
+                  <Input
+                    className={inputClass}
+                    value={form.addressLine2 ?? ""}
+                    onChange={(e) => set("addressLine2", e.target.value || null)}
+                  />
+                </Field>
+                <Field label="Phone">
+                  <Input
+                    className={inputClass}
+                    value={form.phone ?? ""}
+                    onChange={(e) => set("phone", e.target.value || null)}
+                  />
+                </Field>
+                <Field label="Email">
+                  <Input
+                    type="email"
+                    className={inputClass}
+                    value={form.email ?? ""}
+                    onChange={(e) => set("email", e.target.value || null)}
+                  />
+                </Field>
                 <Field label="City">
                   <Input
                     className={inputClass}
@@ -179,6 +201,13 @@ export default function FinanceSettingsPage() {
                     value={form.stateCode}
                     onChange={(e) => set("stateCode", e.target.value)}
                     placeholder="e.g. 24"
+                  />
+                </Field>
+                <Field label="Pincode">
+                  <Input
+                    className={inputClass}
+                    value={form.pincode ?? ""}
+                    onChange={(e) => set("pincode", e.target.value || null)}
                   />
                 </Field>
               </div>
@@ -241,11 +270,18 @@ export default function FinanceSettingsPage() {
                 Bank details
               </h2>
               <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Bank name" className="sm:col-span-2">
+                <Field label="Bank name">
                   <Input
                     className={inputClass}
                     value={form.bankName ?? ""}
                     onChange={(e) => set("bankName", e.target.value || null)}
+                  />
+                </Field>
+                <Field label="Account name">
+                  <Input
+                    className={inputClass}
+                    value={form.bankAccountName ?? ""}
+                    onChange={(e) => set("bankAccountName", e.target.value || null)}
                   />
                 </Field>
                 <Field label="Account number">

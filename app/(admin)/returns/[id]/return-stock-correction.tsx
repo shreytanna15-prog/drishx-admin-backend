@@ -10,7 +10,7 @@ export function ReturnStockCorrection({ request, onSaved }: {
   request: AdminReturnRequest;
   onSaved: () => Promise<void>;
 }) {
-  const items = request.items.filter((item) => Boolean(item.lensProductPowerId));
+  const items = request.items.filter((item) => Boolean(item.lensProductPowerId || item.extraItemLineId));
   const [quantities, setQuantities] = useState<Record<string, string>>(() =>
     Object.fromEntries(items.map((item) => [item.id, String(item.saleableRestockedQuantity ?? 0)]))
   );

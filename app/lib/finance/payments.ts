@@ -230,7 +230,7 @@ export async function recordCustomerPayment(input: {
 
   const result = input.tx
     ? await recordCustomerPaymentInTx(input.tx, input)
-    : await prisma.$transaction((tx) => recordCustomerPaymentInTx(tx, input));
+    : await prisma.$transaction((tx) => recordCustomerPaymentInTx(tx, input), { maxWait: 10_000, timeout: 60_000 });
 
   await recordAuditEvent(prisma, {
     action: AuditAction.PAYMENT_CREATED,

@@ -330,4 +330,26 @@ describe("buildOrdersListWhere — catalog / RETAIL scopes", () => {
     );
     assert.deepEqual(where, { userId: "cust-1" });
   });
+
+  it("omits invalid status filter and retains billSummary when q is numeric or text", () => {
+    const numWhere = buildOrdersListWhere(admin, {
+      page: 1,
+      limit: 30,
+      scope: "catalog",
+      orderKind: "BILL",
+      q: "627525",
+    });
+    const numJson = JSON.stringify(numWhere);
+    assert.equal(numJson.includes('"status"'), false);
+    assert.match(numJson, /"billSummary"/);
+    assert.match(numJson, /"orderNumber":627525/);
+
+    const statusWhere = buildOrdersListWhere(admin, {
+      page: 1,
+      limit: 30,
+      scope: "all",
+      q: "picking",
+    });
+    assert.match(JSON.stringify(statusWhere), /"status":\{"equals":"PICKING"\}/);
+  });
 });

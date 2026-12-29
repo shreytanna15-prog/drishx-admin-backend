@@ -94,6 +94,13 @@ export async function uploadReturnRequestImage(
   return uploadImageToBucket(objectPath, file);
 }
 
+export async function uploadExtraItemImage(extraItemId: string, file: File): Promise<string> {
+  const mime = (file.type || "image/jpeg").toLowerCase();
+  const ext = resolveImageExtension(mime);
+  const objectPath = `extra-items/${extraItemId}/${Date.now()}-${randomBytes(8).toString("hex")}.${ext}`;
+  return uploadImageToBucket(objectPath, file);
+}
+
 /** Extract storage object path from a Supabase public/authenticated object URL. */
 export function extractObjectPathFromOrderImageUrl(
   imageUrl: string,

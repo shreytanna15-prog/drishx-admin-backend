@@ -26,7 +26,11 @@ export function resolveActiveTitle(
   if (pathMatchesRoute(pathname, "/finance/pricing-tiers")) return "Pricing tiers";
   if (pathMatchesRoute(pathname, "/finance/settings")) return "Finance Settings";
   if (pathMatchesRoute(pathname, "/finance/expenses")) return "Expenses";
+  if (pathMatchesRoute(pathname, "/finance/bills/new")) return "Create bill";
+  if (pathMatchesRoute(pathname, "/finance/bills")) return "Sales & Invoices";
+  if (pathMatchesRoute(pathname, "/finance/taxes")) return "Taxes";
   if (pathMatchesRoute(pathname, "/finance/invoices")) return "Sales & Invoices";
+  if (pathMatchesRoute(pathname, "/inventory/extra-items")) return "Extra items";
   if (pathMatchesRoute(pathname, "/employees/roles")) return "Roles & Permissions";
   if (pathMatchesRoute(pathname, "/employees")) return "Employees";
   if (pathMatchesRoute(pathname, "/clients")) return "Clients";

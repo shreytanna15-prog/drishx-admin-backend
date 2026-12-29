@@ -95,7 +95,15 @@ export default function SalesInvoicesPage() {
   }, [items]);
 
   return (
-    <AdminPage title="Sales & Invoices" subtitle="All customer invoices">
+    <AdminPage
+      title="Sales & Invoices"
+      subtitle="All customer invoices"
+      actions={
+        <Button asChild>
+          <Link href="/finance/bills/new">Create bill</Link>
+        </Button>
+      }
+    >
       <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight text-(--brand-text)">

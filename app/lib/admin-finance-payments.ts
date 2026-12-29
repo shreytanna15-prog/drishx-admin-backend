@@ -43,6 +43,7 @@ export type RecordFinancePaymentPayload = {
   amount: number;
   mode: string;
   reference: string;
+  notes?: string;
   allocations: Array<{ invoiceId: string; amount: number }>;
 };
 

@@ -560,7 +560,8 @@ export default function ReturnDetailPage() {
                   Approve Credit
                 </Button>
                 <Button
-                  disabled={submitting}
+                  disabled={submitting || request.items.some((item) => item.extraItemLineId)}
+                  title={request.items.some((item) => item.extraItemLineId) ? "Extra items can only be returned for credit." : undefined}
                   variant="secondary"
                   onClick={() => void submitDecision("REPLACEMENT")}
                 >

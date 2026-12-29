@@ -107,7 +107,9 @@ export function computeMaxEligibleCredit(input: {
     if (!order) continue;
 
     const itemCredit = estimateReturnCreditFallback({
-      items: [{ originalOrderId: orderId, quantity: qty }],
+      items: input.invoicesByOrderId?.get(orderId)?.lineSpecific
+        ? input.items.filter((i) => i.originalOrderId === orderId)
+        : [{ originalOrderId: orderId, quantity: qty }],
       ordersById: input.ordersById,
       invoicesByOrderId: input.invoicesByOrderId,
     });

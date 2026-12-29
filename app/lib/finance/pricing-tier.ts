@@ -52,13 +52,21 @@ export async function ensurePricingTiersSeeded(): Promise<void> {
 }
 
 export async function getBasePricingTier(): Promise<ResolvedPricingTier> {
-  await ensurePricingTiersSeeded();
-  const tier =
+  let tier =
     (await prisma.pricingTier.findFirst({
       where: { isBase: true, isActive: true },
       orderBy: { sortOrder: "asc" },
     })) ??
     (await prisma.pricingTier.findUnique({ where: { code: "D" } }));
+  if (!tier) {
+    await ensurePricingTiersSeeded();
+    tier =
+      (await prisma.pricingTier.findFirst({
+        where: { isBase: true, isActive: true },
+        orderBy: { sortOrder: "asc" },
+      })) ??
+      (await prisma.pricingTier.findUnique({ where: { code: "D" } }));
+  }
   if (!tier) {
     throw new Error("Base pricing tier D is missing.");
   }
@@ -68,6 +76,21 @@ export async function getBasePricingTier(): Promise<ResolvedPricingTier> {
     discountPercent: Number(tier.discountPercent),
     isBase: tier.isBase,
   };
+}
+
+/** Resolve tier from an already-loaded User relation (falls back to Base Tier D only if unset/inactive). */
+export async function resolveTierFromUser(
+  user?: { pricingTier?: PricingTier | null } | null
+): Promise<ResolvedPricingTier> {
+  if (user?.pricingTier && user.pricingTier.isActive) {
+    return {
+      id: user.pricingTier.id,
+      code: user.pricingTier.code,
+      discountPercent: Number(user.pricingTier.discountPercent),
+      isBase: user.pricingTier.isBase,
+    };
+  }
+  return getBasePricingTier();
 }
 
 export async function resolveCustomerPricingTier(
@@ -80,13 +103,5 @@ export async function resolveCustomerPricingTier(
       pricingTier: true,
     },
   });
-  if (user?.pricingTier && user.pricingTier.isActive) {
-    return {
-      id: user.pricingTier.id,
-      code: user.pricingTier.code,
-      discountPercent: Number(user.pricingTier.discountPercent),
-      isBase: user.pricingTier.isBase,
-    };
-  }
-  return getBasePricingTier();
+  return resolveTierFromUser(user);
 }

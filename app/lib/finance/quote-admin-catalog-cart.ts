@@ -63,6 +63,7 @@ export async function quoteAdminCatalogCart(input: {
       discountPercent: line.negotiatedDiscountPercent,
     });
     const tax = await resolveProductTax({
+      lensProductId: variant.product.id,
       lensType: FAMILY_TYPE[variant.product.family.code],
       productName: variant.product.base.name,
     });

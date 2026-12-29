@@ -7,7 +7,7 @@ import { parseRangeCardKey } from "./catalog-range-card";
 import { isBlockedSvPlanoLeaf } from "./sv-plano-rule";
 import {
   findSkuGroupIdsByLabel,
-  loadSkuGroupIdentityByVariant,
+  loadSkuGroupIdentityByCard,
   skuGroupCardWhere,
 } from "./product-sku-group-identity";
 
@@ -49,39 +49,6 @@ export function buildVariantSearchFilters(q: string): Prisma.LensProductVariantW
   return filters;
 }
 
-export type ShopPowerRow = Prisma.LensProductPowerGetPayload<{
-  select: {
-    id: true;
-    createdAt: true;
-    sph: true;
-    cyl: true;
-    quantity: true;
-    blockedQty: true;
-    lensProductVariant: {
-      select: {
-        id: true;
-        name: true;
-        sellingPrice: true;
-        sphMin: true;
-        sphMax: true;
-        cylMin: true;
-        cylMax: true;
-        axis: true;
-        eye: true;
-        addition: { select: { value: true } };
-        product: {
-          select: {
-            id: true;
-            family: { select: { code: true; name: true } };
-            base: { select: { name: true } };
-            coating: { select: { name: true } };
-          };
-        };
-      };
-    };
-  };
-}>;
-
 export const SHOP_POWER_SELECT = {
   id: true,
   createdAt: true,
@@ -92,7 +59,11 @@ export const SHOP_POWER_SELECT = {
   lensProductVariant: {
     select: {
       id: true,
+      skuCode: true,
       name: true,
+      productId: true,
+      powerRangeId: true,
+      axisId: true,
       sellingPrice: true,
       sphMin: true,
       sphMax: true,
@@ -107,17 +78,30 @@ export const SHOP_POWER_SELECT = {
           family: { select: { code: true, name: true } },
           base: { select: { name: true } },
           coating: { select: { name: true } },
+          gstProfile: {
+            select: {
+              id: true,
+              name: true,
+              hsnCode: true,
+              gstRatePercent: true,
+            },
+          },
         },
       },
     },
   },
-} satisfies Prisma.LensProductPowerSelect;
+} as const satisfies Prisma.LensProductPowerSelect;
+
+export type ShopPowerRow = Prisma.LensProductPowerGetPayload<{
+  select: typeof SHOP_POWER_SELECT;
+}>;
 
 export type ShopPowerItem = {
   id: string;
   productId: string;
   createdAt: string;
   variantId: string;
+  skuCode: string;
   name: string;
   variantName: string;
   skuGroupId: string | null;
@@ -132,6 +116,10 @@ export type ShopPowerItem = {
   eye: string | null;
   price: number;
   available: number;
+  gstProfileId: string | null;
+  gstProfileName: string | null;
+  hsnCode: string | null;
+  gstRatePercent: number | null;
 };
 
 export function sellableShopPowerRows(rows: ShopPowerRow[]): ShopPowerRow[] {
@@ -143,41 +131,99 @@ export async function serializeShopPowerRows(
   allRows: ShopPowerRow[]
 ): Promise<ShopPowerItem[]> {
   const rows = sellableShopPowerRows(allRows);
+  if (rows.length === 0) return [];
   const [reserved, groups] = await Promise.all([
     getCatalogReservedForPowers(rows.map((row) => row.id)),
-    loadSkuGroupIdentityByVariant(rows.map((row) => row.lensProductVariant.id)),
+    loadSkuGroupIdentityByCard(rows.map((row) => row.lensProductVariant)),
   ]);
   return rows
     .map((row) => {
       const group = groups.get(row.lensProductVariant.id);
+      const gst = row.lensProductVariant.product.gstProfile;
       return {
-      id: row.id,
-      productId: row.lensProductVariant.product.id,
-      createdAt: row.createdAt.toISOString(),
-      variantId: row.lensProductVariant.id,
-      name: group?.label ?? row.lensProductVariant.name,
-      variantName: row.lensProductVariant.name,
-      skuGroupId: group?.id ?? null,
-      family: row.lensProductVariant.product.family.name,
-      familyCode: row.lensProductVariant.product.family.code,
-      base: row.lensProductVariant.product.base.name,
-      coating: row.lensProductVariant.product.coating?.name ?? null,
-      sph: Number(row.sph),
-      cyl: Number(row.cyl),
-      axis: row.lensProductVariant.axis,
-      addition:
-        row.lensProductVariant.addition?.value != null
-          ? Number(row.lensProductVariant.addition.value)
-          : null,
-      eye: row.lensProductVariant.eye,
-      price: group?.sellingPrice ?? Number(row.lensProductVariant.sellingPrice),
-      available: Math.max(
-        0,
-        row.quantity - row.blockedQty - (reserved.get(row.id) ?? 0)
-      ),
+        id: row.id,
+        productId: row.lensProductVariant.product.id,
+        createdAt: row.createdAt.toISOString(),
+        variantId: row.lensProductVariant.id,
+        skuCode: row.lensProductVariant.skuCode,
+        name: group?.label ?? row.lensProductVariant.name,
+        variantName: row.lensProductVariant.name,
+        skuGroupId: group?.id ?? null,
+        family: row.lensProductVariant.product.family.name,
+        familyCode: row.lensProductVariant.product.family.code,
+        base: row.lensProductVariant.product.base.name,
+        coating: row.lensProductVariant.product.coating?.name ?? null,
+        sph: Number(row.sph),
+        cyl: Number(row.cyl),
+        axis: row.lensProductVariant.axis,
+        addition:
+          row.lensProductVariant.addition?.value != null
+            ? Number(row.lensProductVariant.addition.value)
+            : null,
+        eye: row.lensProductVariant.eye,
+        price: group?.sellingPrice ?? Number(row.lensProductVariant.sellingPrice),
+        available: Math.max(
+          0,
+          row.quantity - row.blockedQty - (reserved.get(row.id) ?? 0)
+        ),
+        gstProfileId: gst?.id ?? null,
+        gstProfileName: gst?.name ?? null,
+        hsnCode: gst?.hsnCode ?? null,
+        gstRatePercent: gst ? Number(gst.gstRatePercent) : null,
       };
     })
     .filter((row) => row.available > 0);
+}
+
+async function buildTokenSearchWhere(
+  rawToken: string
+): Promise<Prisma.LensProductPowerWhereInput> {
+  const token = rawToken.trim();
+  const filters = buildVariantSearchFilters(token);
+  const groupIds = await findSkuGroupIdsByLabel(token);
+  if (groupIds.length > 0) {
+    filters.push(await skuGroupCardWhere(groupIds));
+  }
+  const pair = token.match(/^([+-]?\d+(?:\.\d+)?)\s*\/\s*([+-]?\d+(?:\.\d+)?)$/);
+  const single =
+    !pair && /^[+-]?\d+(?:\.\d+)?$/.test(token) ? Number(token) : null;
+  const powerFilters: Prisma.LensProductPowerWhereInput[] = pair
+    ? [{ sph: new Prisma.Decimal(pair[1]), cyl: new Prisma.Decimal(pair[2]) }]
+    : single !== null && Number.isFinite(single)
+      ? [{ sph: new Prisma.Decimal(single) }, { cyl: new Prisma.Decimal(single) }]
+      : [];
+  return { OR: [{ lensProductVariant: { OR: filters } }, ...powerFilters] };
+}
+
+export async function listQuickIndexCatalogPowers(
+  maxRows = 3000
+): Promise<{ items: ShopPowerItem[]; truncated: boolean }> {
+  const rows = await prisma.lensProductPower.findMany({
+    where: {
+      quantity: { gt: 0 },
+      lensProductVariant: {
+        isActive: true,
+        sellingPrice: { gt: 0 },
+        product: {
+          isActive: true,
+          family: { code: { in: ["SV", "KT", "V2"] } },
+        },
+      },
+    },
+    orderBy: [
+      { quantity: "desc" },
+      { lensProductVariant: { name: "asc" } },
+      { sph: "asc" },
+      { cyl: "asc" },
+      { id: "asc" },
+    ],
+    take: maxRows + 1,
+    select: SHOP_POWER_SELECT,
+  });
+  const truncated = rows.length > maxRows;
+  const bounded = truncated ? rows.slice(0, maxRows) : rows;
+  const items = await serializeShopPowerRows(bounded);
+  return { items, truncated };
 }
 
 export async function listShopCatalogPowers(params: {
@@ -198,33 +244,34 @@ export async function listShopCatalogPowers(params: {
     : 24;
   const q = params.q?.trim().slice(0, 100);
   const productId = params.productId?.trim() ?? "";
-  const qFilters = q ? buildVariantSearchFilters(q) : undefined;
-  if (q && qFilters) {
-    const groupIds = await findSkuGroupIdsByLabel(q);
-    if (groupIds.length > 0) {
-      qFilters.push(await skuGroupCardWhere(groupIds));
-    }
-  }
   const skuGroupId = params.skuGroupId?.trim();
-  const groupWhere = skuGroupId ? await skuGroupCardWhere([skuGroupId]) : null;
+  const normalizedQ = q
+    ? q.replace(/([+-]?\d+(?:\.\d+)?)\s*\/\s*([+-]?\d+(?:\.\d+)?)/g, "$1/$2")
+    : "";
+  const tokens = normalizedQ ? normalizedQ.split(/\s+/).filter(Boolean).slice(0, 5) : [];
+
+  const [tokenClauses, explicitGroupWhere] = await Promise.all([
+    tokens.length > 0 ? Promise.all(tokens.map(buildTokenSearchWhere)) : Promise.resolve<Prisma.LensProductPowerWhereInput[]>([]),
+    skuGroupId ? skuGroupCardWhere([skuGroupId]) : Promise.resolve(null),
+  ]);
+  const groupWhere = explicitGroupWhere;
   const range = params.rangeKey?.trim() ? parseRangeCardKey(params.rangeKey.trim()) : null;
-  const powerPair = q?.match(/^([+-]?\d+(?:\.\d+)?)\s*\/\s*([+-]?\d+(?:\.\d+)?)$/);
-  const singlePower = !powerPair && q && /^[+-]?\d+(?:\.\d+)?$/.test(q) ? Number(q) : null;
-  const powerFilters: Prisma.LensProductPowerWhereInput[] = powerPair
-    ? [{ sph: new Prisma.Decimal(powerPair[1]), cyl: new Prisma.Decimal(powerPair[2]) }]
-    : singlePower !== null
-      ? [{ sph: new Prisma.Decimal(singlePower) }, { cyl: new Prisma.Decimal(singlePower) }]
-      : [];
   const sort = params.sort;
   const orderBy: Prisma.LensProductPowerOrderByWithRelationInput[] =
     sort === "price_asc" ? [{ lensProductVariant: { sellingPrice: "asc" } }, { id: "asc" }]
     : sort === "price_desc" ? [{ lensProductVariant: { sellingPrice: "desc" } }, { id: "asc" }]
     : sort === "newest" ? [{ createdAt: "desc" }, { id: "asc" }]
     : sort === "sph_asc" ? [{ sph: "asc" }, { cyl: "asc" }, { id: "asc" }]
-    : [{ quantity: "desc" }, { lensProductVariant: { skuCode: "asc" } }, { sph: "asc" }, { cyl: "asc" }];
+    : [{ quantity: "desc" }, { lensProductVariant: { skuCode: "asc" } }, { sph: "asc" }, { cyl: "asc" }, { id: "asc" }];
 
   // Customer shop is LIVE — never list zero on-hand leaves (search or PDP).
   const shapeWhere = powerShapeWhere(params.powerShape);
+  const searchWhere: Prisma.LensProductPowerWhereInput | undefined =
+    tokenClauses.length === 1
+      ? tokenClauses[0]
+      : tokenClauses.length > 1
+        ? { AND: tokenClauses }
+        : undefined;
   const where: Prisma.LensProductPowerWhereInput = {
     quantity: { gt: 0 },
     lensProductVariant: {
@@ -241,17 +288,57 @@ export async function listShopCatalogPowers(params: {
       },
       sellingPrice: { gt: 0 },
     },
-    ...(qFilters ? { OR: [{ lensProductVariant: { OR: qFilters } }, ...powerFilters] } : {}),
-    ...(shapeWhere ? { AND: [shapeWhere] } : {}),
+    ...(searchWhere ? { AND: [searchWhere, ...(shapeWhere ? [shapeWhere] : [])] } : shapeWhere ? { AND: [shapeWhere] } : {}),
   };
 
-  const rows = await prisma.lensProductPower.findMany({
-    where,
-    orderBy,
-    select: SHOP_POWER_SELECT,
-  });
+  // Bounded chunked scan: stop once we collect enough available rows for (page, limit) + 1 lookahead,
+  // avoiding pulling & serializing thousands of rows on broad searches.
+  const offset = (page - 1) * limit;
+  const neededEnd = offset + limit;
+  const chunkSize = Math.min(200, Math.max(limit * 3, neededEnd + 1, 60));
 
-  const availableItems = await serializeShopPowerRows(rows);
+  const availableItems: ShopPowerItem[] = [];
+  let skip = 0;
+  let scannedRawCount = 0;
+  let exhaustedDb = false;
+  let countPromise: Promise<number> | null = null;
 
-  return { ...paginateAvailable(availableItems, page, limit), page, limit };
+  while (availableItems.length <= neededEnd) {
+    const rows = await prisma.lensProductPower.findMany({
+      where,
+      orderBy,
+      skip,
+      take: chunkSize,
+      select: SHOP_POWER_SELECT,
+    });
+    scannedRawCount += rows.length;
+    if (rows.length === chunkSize && countPromise === null) {
+      countPromise = prisma.lensProductPower.count({ where });
+    }
+    if (rows.length > 0) {
+      const serialized = await serializeShopPowerRows(rows);
+      availableItems.push(...serialized);
+    }
+    if (rows.length < chunkSize) {
+      exhaustedDb = true;
+      break;
+    }
+    skip += rows.length;
+  }
+
+  if (exhaustedDb) {
+    return { ...paginateAvailable(availableItems, page, limit), page, limit };
+  }
+
+  const dbTotal = countPromise ? await countPromise : scannedRawCount;
+  const filteredOut = scannedRawCount - availableItems.length;
+  const total = Math.max(availableItems.length, dbTotal - filteredOut);
+  const items = availableItems.slice(offset, neededEnd);
+  return {
+    items,
+    total,
+    hasMore: availableItems.length > neededEnd || neededEnd < total,
+    page,
+    limit,
+  };
 }

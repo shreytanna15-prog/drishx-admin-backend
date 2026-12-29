@@ -681,6 +681,13 @@ model Order {
   warehouseReleasedById String?
   lineType              CartLineType               @default(RETAIL)
   wholesaleSpec         Json?
+  /// Admin-created multi-line bill (stored as a WHOLESALE-shaped order).
+  isBill                Boolean                    @default(false)
+  billSummary           String?
+  /// Client idempotency key for bill creation.
+  billRequestId         String?                    @unique
+  extraItemLines        OrderExtraItemLine[]
+  extraItemMovements    ExtraItemStockMovement[]
   lensType              LensType
   // Exactly one of these will be set based on lensType
   singleVisionLens      SingleVisionLens?          @relation(fields: [singleVisionLensId], references: [id])
@@ -906,6 +913,7 @@ model WholesaleOrderLineItem {
   needsProcurement Boolean  @default(false)
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
+  invoiceLines     InvoiceLine[]
 
   @@unique([orderId, powerKey])
   @@index([orderId])
@@ -949,6 +957,15 @@ model Invoice {
   customerLegalName     String?
   customerBillingState  String?
   customerTypeSnapshot  CustomerTaxType?
+  companyTradeName      String?
+  companyAddress        String?
+  companyPhone          String?
+  companyEmail          String?
+  customerAddress       String?
+  customerPhone         String?
+  customerEmail         String?
+  footerNotes           String?
+  bankDetails           String?
   createdAt             DateTime               @default(now())
   updatedAt             DateTime               @updatedAt
   lines                 InvoiceLine[]
@@ -986,10 +1003,109 @@ model InvoiceLine {
   sgstAmount     Decimal  @default(0)
   igstAmount     Decimal  @default(0)
   lineTotal      Decimal
+  itemName       String?
+  unitLabel      String?
+  /// GST profile snapshot (no FK so issued bills stay stable).
+  gstProfileId   String?
+  gstProfileName String?
+  discountPercent Decimal? @db.Decimal(5, 2)
+  wholesaleLineItem   WholesaleOrderLineItem? @relation(fields: [wholesaleLineItemId], references: [id], onDelete: SetNull)
+  wholesaleLineItemId String?
+  extraItemLine       OrderExtraItemLine?     @relation(fields: [extraItemLineId], references: [id], onDelete: SetNull)
+  extraItemLineId     String?
   createdAt      DateTime @default(now())
 
   @@index([invoiceId])
   @@index([hsnCode])
+  @@index([wholesaleLineItemId])
+  @@index([extraItemLineId])
+}
+
+/// Reusable GST profile. One default is enforced by a partial unique index.
+model GstProfile {
+  id             String        @id @default(cuid())
+  name           String        @unique
+  hsnCode        String
+  gstRatePercent Decimal       @db.Decimal(5, 2)
+  isDefault      Boolean       @default(false)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  lensProducts   LensProduct[]
+  extraItems     ExtraItem[]
+}
+
+/// Admin-only non-lens inventory sold through bills.
+model ExtraItem {
+  id            String                   @id @default(cuid())
+  name          String
+  sku           String?
+  description   String?
+  imageUrl      String?
+  purchasePrice Decimal                  @default(0) @db.Decimal(12, 2)
+  sellingPrice  Decimal                  @db.Decimal(12, 2)
+  quantity      Int                      @default(0)
+  minStock      Int                      @default(0)
+  unit          String                   @default("pcs")
+  gstProfile    GstProfile               @relation(fields: [gstProfileId], references: [id], onDelete: Restrict)
+  gstProfileId  String
+  archivedAt    DateTime?
+  createdAt     DateTime                 @default(now())
+  updatedAt     DateTime                 @updatedAt
+  movements     ExtraItemStockMovement[]
+  orderLines    OrderExtraItemLine[]
+
+  @@index([archivedAt, name])
+  @@index([gstProfileId])
+}
+
+enum ExtraItemMovementType {
+  OPENING
+  ADJUSTMENT
+  RESERVED
+  RELEASED
+  PICKED
+  RESTORED
+  RETURNED
+}
+
+model ExtraItemStockMovement {
+  id             String                @id @default(cuid())
+  extraItem      ExtraItem             @relation(fields: [extraItemId], references: [id], onDelete: Cascade)
+  extraItemId    String
+  movementType   ExtraItemMovementType
+  quantity       Int
+  quantityDelta  Int
+  quantityBefore Int
+  quantityAfter  Int
+  order          Order?                @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  orderId        String?
+  actorUserId    String?
+  notes          String?
+  createdAt      DateTime              @default(now())
+
+  @@index([extraItemId, createdAt])
+  @@index([orderId])
+}
+
+model OrderExtraItemLine {
+  id               String              @id @default(cuid())
+  order            Order               @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId          String
+  extraItem        ExtraItem           @relation(fields: [extraItemId], references: [id], onDelete: Restrict)
+  extraItemId      String
+  name             String
+  quantity         Int
+  reservedQuantity Int                 @default(0)
+  pickedQuantity   Int                 @default(0)
+  unitPrice        Decimal             @db.Decimal(12, 2)
+  totalAmount      Decimal             @db.Decimal(12, 2)
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  invoiceLines     InvoiceLine[]
+  returnItems      ReturnRequestItem[]
+
+  @@unique([orderId, extraItemId])
+  @@index([extraItemId])
 }
 
 /// Delivery service master: one courier can have many services (Land / Air).
@@ -1101,6 +1217,8 @@ model ReturnRequestItem {
   lensId          String?
   lensProductPowerId String?
   lensProductPower   LensProductPower? @relation(fields: [lensProductPowerId], references: [id], onDelete: Restrict)
+  extraItemLine      OrderExtraItemLine? @relation(fields: [extraItemLineId], references: [id], onDelete: SetNull)
+  extraItemLineId    String?
   /// Saleable units already posted for this item; protects later admin edits from double-posting.
   saleableRestockedQuantity Int @default(0)
   lensLabel       String
@@ -1124,6 +1242,7 @@ model ReturnRequestItem {
   @@index([returnRequestId])
   @@index([originalOrderId])
   @@index([lensProductPowerId])
+  @@index([extraItemLineId])
 }
 
 model ReturnRequestImage {
@@ -1584,9 +1703,13 @@ model LensProduct {
   skuGroups         ProductSkuGroup[]
   storefrontOverrides StorefrontCardProductOverride[]
   supplierProductAliases SupplierProductAlias[]
+  /// Optional GST override; null falls back to the default profile.
+  gstProfileId      String?
+  gstProfile        GstProfile?          @relation(fields: [gstProfileId], references: [id], onDelete: Restrict)
 
   /// Uniqueness across optional attrs is enforced by a NULLS NOT DISTINCT unique
   /// index (see migrations …progressive_type).
+  @@index([gstProfileId])
   @@index([familyId, isActive])
   @@index([baseId])
   @@index([materialId])
@@ -1778,6 +1901,7 @@ model LensProductPower {
 
   @@unique([lensProductVariantId, sph, cyl])
   @@index([lensProductVariantId])
+  @@index([sph, cyl])
   @@index([legacyLensType, legacyLensId])
   @@index([minStock, targetStock])
 }

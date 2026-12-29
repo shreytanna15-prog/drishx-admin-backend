@@ -1263,3 +1263,15 @@ button.auth-button-outline:hover {
 .thin-scrollbar::-webkit-scrollbar-corner {
   background: transparent;
 }
+
+@layer base {
+  html {
+    scrollbar-gutter: stable;
+  }
+
+  body[data-scroll-locked] {
+    overflow: auto !important;
+    margin-right: 0 !important;
+    padding-right: 0 !important;
+  }
+}

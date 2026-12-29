@@ -88,6 +88,7 @@ export type AdminReturnRequest = {
   items: Array<{
     id: string;
     lensProductPowerId?: string | null;
+    extraItemLineId?: string | null;
     saleableRestockedQuantity?: number;
     originalOrderId: string;
     lensLabel: string;

@@ -83,15 +83,23 @@ export async function getCatalogReservedForPowers(
   powerIds: string[],
   client: DbClient = prisma
 ): Promise<Map<string, number>> {
-  const result = new Map(powerIds.map((id) => [id, 0]));
-  if (powerIds.length === 0) return result;
-  const orders = await client.order.findMany({
-      where: { lensProductPowerId: { in: powerIds }, status: { in: ACTIVE_RESERVATION_STATUSES } },
-      select: { lensProductPowerId: true, reservedQuantity: true, pickedQuantity: true },
-    });
-  const wholesaleLines = await client.wholesaleOrderLineItem.findMany({
+  const uniqueIds = [...new Set(powerIds)];
+  const result = new Map(uniqueIds.map((id) => [id, 0]));
+  if (uniqueIds.length === 0) return result;
+
+  const loadOrderGroups = () =>
+    client.order.groupBy({
+      by: ["lensProductPowerId"],
       where: {
-        lensProductPowerId: { in: powerIds },
+        lensProductPowerId: { in: uniqueIds },
+        status: { in: ACTIVE_RESERVATION_STATUSES },
+      },
+      _sum: { reservedQuantity: true, pickedQuantity: true },
+    });
+  const loadWholesaleLines = () =>
+    client.wholesaleOrderLineItem.findMany({
+      where: {
+        lensProductPowerId: { in: uniqueIds },
         // A catalog-native wholesale cell has the same power on its parent Order.
         // Count the parent hold once; legacy multi-cell parents have no power id.
         order: {
@@ -101,9 +109,18 @@ export async function getCatalogReservedForPowers(
       },
       select: { lensProductPowerId: true, reservedQuantity: true, pickedQuantity: true },
     });
-  for (const order of orders) {
-    const id = order.lensProductPowerId!;
-    result.set(id, (result.get(id) ?? 0) + Math.max(0, order.reservedQuantity - order.pickedQuantity));
+
+  // Only fan out in parallel on the pooled root client; a TransactionClient shares one pg.Client.
+  const [orderGroups, wholesaleLines] =
+    client === prisma
+      ? await Promise.all([loadOrderGroups(), loadWholesaleLines()])
+      : [await loadOrderGroups(), await loadWholesaleLines()];
+
+  for (const row of orderGroups) {
+    const id = row.lensProductPowerId;
+    if (!id) continue;
+    const net = Math.max(0, (row._sum.reservedQuantity ?? 0) - (row._sum.pickedQuantity ?? 0));
+    result.set(id, (result.get(id) ?? 0) + net);
   }
   for (const line of wholesaleLines) {
     const id = line.lensProductPowerId!;

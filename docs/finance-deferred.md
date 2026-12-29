@@ -12,6 +12,10 @@ These items from the Finance PDF are **intentionally not built** in this deliver
 | Bank statement **CSV / OFX import** reconciliation | Manual cash reconcile exists; bank file parse is a separate project | When accountant requests monthly bank match |
 | Full **Chart of Accounts UI** / trial balance / journals for CA | Backend CoA + journal postings exist; no accountant UI | If a CA will work inside DrishX daily |
 | Auto-approval threshold for tiny expenses | Approval queue exists; threshold is config polish | After expense volume is clear |
+| **TCS** / **TDS** on invoices | Needs written CA policy on thresholds and posting | If the accountant requires it on bills |
+| **Cess** | Not used on current lens or extra item sales | If a cess-bearing product is sold |
+| **Reverse charge** | Not applicable to current sales flow | If CA identifies reverse-charge transactions |
+| **Tax-inclusive pricing** | All prices are GST-exclusive today | If the business wants MRP-style inclusive prices |
 
 ## What shipped (summary)
 
@@ -23,6 +27,7 @@ These items from the Finance PDF are **intentionally not built** in this deliver
 - Company / employee cash + no-bill expense approval (mobile submit)
 - GST summary, HSN, power-wise reports
 - Finance settings (company GSTIN, defaults)
+- Admin Create bill, GST profiles, and extra items ([finance/billing.md](./finance/billing.md))
 
 ## Phase 1–4 integrity — deploy order (required)
 

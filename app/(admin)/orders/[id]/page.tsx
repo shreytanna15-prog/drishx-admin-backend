@@ -8,6 +8,7 @@ import { AdminPage } from "@/components/admin-shell";
 import { DetailSkeleton } from "@/components/admin-skeletons";
 import { AdminOrderControlPanel } from "@/components/admin-order-control-panel";
 import { AdminWholesaleLinePick } from "@/components/admin-wholesale-line-pick";
+import { BillOrderLines } from "@/components/billing/bill-order-lines";
 import { AdminOrderRefundPanel } from "@/components/admin-order-refund-panel";
 import { AdminAlternatePowerPanel } from "@/components/admin-alternate-power-panel";
 import { Badge } from "@/components/ui/badge";
@@ -135,8 +136,7 @@ function OrderDetailPageContent() {
   const catalogLens = order ? getOrderCatalogLens(order) : null;
   const notesBody = cleanNotes(order?.notes);
   const wholesaleLines = order?.wholesaleLineItems ?? [];
-  const lineLabel =
-    order?.lineType === "WHOLESALE" ? "Wholesale" : "Retail";
+  const lineLabel = order?.isBill ? "Bill" : order?.lineType === "WHOLESALE" ? "Wholesale" : "Retail";
 
   return (
     <AdminPage title={displayId} subtitle="Order control & details">
@@ -176,7 +176,7 @@ function OrderDetailPageContent() {
                   {displayId}
                 </h1>
                 <p className="mt-1 text-sm text-(--brand-text-muted)">
-                  {lineLabel} · {formatLensType(order.lensType)} · Placed{" "}
+                  {lineLabel} · {order.isBill ? order.billSummary : formatLensType(order.lensType)} · Placed{" "}
                   {formatDate(order.createdAt)}
                 </p>
               </div>
@@ -280,6 +280,7 @@ function OrderDetailPageContent() {
             </dl>
           </section>
 
+          {order.isBill ? <BillOrderLines order={order} onUpdated={setOrder} /> : (
           <section className="rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-5 shadow-(--brand-card-shadow) sm:p-6">
             <h2 className="mb-2 text-sm font-extrabold uppercase tracking-[0.14em] text-(--brand-primary)">
               Product & prescription
@@ -333,6 +334,7 @@ function OrderDetailPageContent() {
               ) : null}
             </dl>
           </section>
+          )}
 
           <section className="rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-5 shadow-(--brand-card-shadow) sm:p-6">
             <h2 className="mb-2 text-sm font-extrabold uppercase tracking-[0.14em] text-(--brand-primary)">
@@ -350,12 +352,14 @@ function OrderDetailPageContent() {
                 label="Picked"
                 value={order.pickedQuantity != null ? order.pickedQuantity : "—"}
               />
+              {order.isBill ? null : (
+                <DetailRow
+                  label="Price per pair"
+                  value={formatMoney(order.unitPrice)}
+                />
+              )}
               <DetailRow
-                label="Price per pair"
-                value={formatMoney(order.unitPrice)}
-              />
-              <DetailRow
-                label="Total"
+                label={order.isBill ? "Total before GST" : "Total"}
                 value={
                   <span className="font-semibold">
                     {formatMoney(order.totalAmount)}
@@ -365,7 +369,7 @@ function OrderDetailPageContent() {
             </dl>
           </section>
 
-          {wholesaleLines.length > 0 ? (
+          {wholesaleLines.length > 0 && !order.isBill ? (
             <section className="overflow-hidden rounded-2xl border border-(--brand-card-border) bg-(--brand-card) shadow-(--brand-card-shadow)">
               <div className="border-b border-(--brand-card-border) px-5 py-4 sm:px-6">
                 <h2 className="text-sm font-extrabold uppercase tracking-[0.14em] text-(--brand-primary)">

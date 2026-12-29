@@ -5,6 +5,7 @@ import { NotificationType, OrderStatus, Prisma } from "@prisma/client";
 import {
   fulfillOrderPick,
   setOrderPickedQuantity,
+  updateBillOrder,
 } from "../../../lib/order-inventory";
 import { markActiveVersionFinalFulfilled } from "../../../lib/alternate-power-workflow";
 import { activateOrderLoyalty } from "../../../lib/loyalty/activate";
@@ -512,7 +513,8 @@ export async function PUT(
 
     // Invoice gate for cancels runs inside the cancelling transaction (I-17).
 
-    if (pickedQuantity !== null && session.role !== "CUSTOMER" && nextStatus !== "CANCELLED" && !existingOrder.lensProductPowerId) {
+    const atomicPick = Boolean(existingOrder.lensProductPowerId) || existingOrder.isBill;
+    if (pickedQuantity !== null && session.role !== "CUSTOMER" && nextStatus !== "CANCELLED" && !atomicPick) {
       await setOrderPickedQuantity(existingOrder, pickedQuantity, stockAudit);
     }
 
@@ -573,7 +575,16 @@ export async function PUT(
                 ? existingOrder.reservedQuantity : null
             )
           : null;
-        updatedOrder = catalogPickTarget !== null
+        updatedOrder = existingOrder.isBill
+          ? await updateBillOrder({
+              orderId: id,
+              fromStatus: existingOrder.status,
+              pickedQuantity: session.role === "CUSTOMER" || nextStatus === "CANCELLED" ? null : pickedQuantity,
+              fillPick: pickedQuantity === null && (nextStatus === "PACKED" || nextStatus === "COMPLETED"),
+              updateData,
+              audit: stockAudit,
+            })
+          : catalogPickTarget !== null
           ? await setOrderPickedQuantity(existingOrder, catalogPickTarget, stockAudit, updateData)
           : await prisma.order.update({ where: { id }, data: updateData });
       }
@@ -635,7 +646,7 @@ export async function PUT(
 
     const shouldFulfillPick =
       pickedQuantity === null &&
-      !existingOrder.lensProductPowerId &&
+      !atomicPick &&
       (nextStatus === "PACKED" || nextStatus === "COMPLETED") &&
       existingOrder.reservedQuantity > existingOrder.pickedQuantity;
 
@@ -832,6 +843,18 @@ export async function PATCH(
 
     const body = await req.json();
     const data: Prisma.OrderUpdateInput = {};
+
+    if (
+      existingOrder.isBill &&
+      ["quantity", "unitPrice", "sph", "cyl", "axis", "add", "eye", "lensProductPowerId"].some(
+        (key) => body?.[key] !== undefined
+      )
+    ) {
+      return NextResponse.json(
+        { error: "Edit bill items, quantities, and prices from the bill's invoice page.", code: "BILL_EDIT_REQUIRED" },
+        { status: 409 }
+      );
+    }
 
     // Order.unitPrice is per pair; Order.quantity is pieces.
     const pricingTouched =

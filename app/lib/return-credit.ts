@@ -22,6 +22,13 @@ export type ReturnCreditInvoiceLineSnapshot = {
   unitPrice: number;
   /** Tax-inclusive line total. */
   lineTotal: number;
+  /** Bill lines only: identifies the returned line. */
+  lensProductPowerId?: string | null;
+  extraItemLineId?: string | null;
+  taxableAmount?: number;
+  cgstAmount?: number;
+  sgstAmount?: number;
+  igstAmount?: number;
 };
 
 export type ReturnCreditInvoiceSnapshot = {
@@ -36,12 +43,55 @@ export type ReturnCreditInvoiceSnapshot = {
   sgstAmount?: number;
   igstAmount?: number;
   lines: ReturnCreditInvoiceLineSnapshot[];
+  /** Bills credit each returned line at its own price and GST rate. */
+  lineSpecific?: boolean;
 };
 
 export type ReturnCreditItemInput = {
   originalOrderId: string;
   quantity: number;
+  lensProductPowerId?: string | null;
+  extraItemLineId?: string | null;
 };
+
+function findBillLine(invoice: ReturnCreditInvoiceSnapshot, item: ReturnCreditItemInput) {
+  if (item.extraItemLineId) return invoice.lines.find((l) => l.extraItemLineId === item.extraItemLineId);
+  if (item.lensProductPowerId) return invoice.lines.find((l) => l.lensProductPowerId === item.lensProductPowerId);
+  return undefined;
+}
+
+/** Tax-inclusive credit and its tax split for the chosen bill lines. */
+export function estimateBillReturnCredit(
+  invoice: ReturnCreditInvoiceSnapshot,
+  items: ReturnCreditItemInput[]
+) {
+  const used = new Map<ReturnCreditInvoiceLineSnapshot, number>();
+  const out = { amount: 0, taxableAmount: 0, cgstAmount: 0, sgstAmount: 0, igstAmount: 0 };
+  for (const item of items) {
+    const qty = Number(item.quantity);
+    const line = findBillLine(invoice, item);
+    if (!line || !(qty > 0)) continue;
+    const lineQty = Number(line.quantity) || 0;
+    if (lineQty <= 0) continue;
+    const before = used.get(line) ?? 0;
+    const take = Math.min(qty, lineQty - before);
+    if (take <= 0) continue;
+    used.set(line, before + take);
+    const ratio = take / lineQty;
+    out.amount += ratio * Number(line.lineTotal);
+    out.taxableAmount += ratio * Number(line.taxableAmount ?? 0);
+    out.cgstAmount += ratio * Number(line.cgstAmount ?? 0);
+    out.sgstAmount += ratio * Number(line.sgstAmount ?? 0);
+    out.igstAmount += ratio * Number(line.igstAmount ?? 0);
+  }
+  return {
+    amount: roundMoney(out.amount),
+    taxableAmount: roundMoney(out.taxableAmount),
+    cgstAmount: roundMoney(out.cgstAmount),
+    sgstAmount: roundMoney(out.sgstAmount),
+    igstAmount: roundMoney(out.igstAmount),
+  };
+}
 
 /**
  * Tax-inclusive credit for one order's return qty.
@@ -91,12 +141,13 @@ export function estimateReturnCreditByOrder(input: {
   for (const [orderId, returnQuantity] of qtyByOrder) {
     const order = input.ordersById.get(orderId);
     if (!order) continue;
-    const amount = estimateReturnCreditForOrder({
-      orderId,
-      returnQuantity,
-      order,
-      invoice: input.invoicesByOrderId?.get(orderId) ?? null,
-    });
+    const invoice = input.invoicesByOrderId?.get(orderId) ?? null;
+    const orderItems = invoice?.lineSpecific ? input.items.filter((i) => i.originalOrderId === orderId) : [];
+    const lineSpecific = orderItems.some((i) => i.lensProductPowerId || i.extraItemLineId);
+    const amount =
+      invoice && lineSpecific
+        ? estimateBillReturnCredit(invoice, orderItems).amount
+        : estimateReturnCreditForOrder({ orderId, returnQuantity, order, invoice });
     if (amount > RETURN_CREDIT_MONEY_EPS) {
       result.set(orderId, amount);
     }
@@ -154,6 +205,8 @@ export type CreditInvoiceAllocationTarget = {
   cgstAmount: number;
   sgstAmount: number;
   igstAmount: number;
+  /** Bill returns split tax using the returned lines. */
+  lineTax?: { amount: number; taxableAmount: number; cgstAmount: number; sgstAmount: number; igstAmount: number };
 };
 
 export type CreditInvoiceAllocation = {
@@ -233,16 +286,18 @@ export function allocateReturnCreditAcrossInvoices(input: {
     }
 
     const apply = roundMoney(Math.min(share, outstanding));
-    const invAmount = Number(inv.invoiceAmount) || 0;
+    const base = inv.lineTax && inv.lineTax.amount > RETURN_CREDIT_MONEY_EPS ? inv.lineTax : null;
+    const invAmount = base ? base.amount : Number(inv.invoiceAmount) || 0;
+    const tax = base ?? inv;
     const ratio = invAmount > RETURN_CREDIT_MONEY_EPS ? apply / invAmount : 0;
     allocations.push({
       orderId,
       invoiceId: inv.invoiceId,
       amount: apply,
-      taxableAmount: roundMoney(Number(inv.taxableAmount) * ratio),
-      cgstAmount: roundMoney(Number(inv.cgstAmount) * ratio),
-      sgstAmount: roundMoney(Number(inv.sgstAmount) * ratio),
-      igstAmount: roundMoney(Number(inv.igstAmount) * ratio),
+      taxableAmount: roundMoney(Number(tax.taxableAmount) * ratio),
+      cgstAmount: roundMoney(Number(tax.cgstAmount) * ratio),
+      sgstAmount: roundMoney(Number(tax.sgstAmount) * ratio),
+      igstAmount: roundMoney(Number(tax.igstAmount) * ratio),
     });
   }
 

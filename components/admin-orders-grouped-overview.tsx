@@ -387,6 +387,7 @@ export function AdminOrdersGroupedOverview() {
             { value: "", label: "All kinds" },
             { value: "RETAIL", label: "Catalog retail" },
             { value: "WHOLESALE", label: "Wholesale" },
+            { value: "BILL", label: "Bill" },
             { value: "COLOR", label: "Color lens" },
           ]}
           placeholder="All kinds"
@@ -543,7 +544,9 @@ export function AdminOrdersGroupedOverview() {
                             {formatStatus(order.status)}
                           </Badge>
                           <span className="text-xs text-(--brand-text-muted)">
-                            {order.lineType === "WHOLESALE"
+                            {order.isBill
+                              ? "Bill"
+                              : order.lineType === "WHOLESALE"
                               ? "Wholesale"
                               : "Retail"}
                           </span>

@@ -55,8 +55,26 @@ export type AdminOrderLens = {
   eye?: string | null;
 };
 
+export type AdminBillOrderLine = {
+  id: string;
+  kind: "LENS" | "EXTRA";
+  name: string;
+  description: string;
+  powerLabel: string | null;
+  unitLabel: string;
+  lensProductPowerId: string | null;
+  quantity: number;
+  reservedQuantity: number;
+  pickedQuantity: number;
+  needsProcurement: boolean;
+  lineTotal: number;
+};
+
 export type AdminOrder = {
   id: string;
+  isBill?: boolean;
+  billSummary?: string | null;
+  billLines?: AdminBillOrderLine[];
   lensProductPowerId?: string | null;
   orderNumber: number | null;
   checkoutBatchId?: string | null;
@@ -293,7 +311,8 @@ export function matchesOrderFilters(
   if (filters.orderKind === "RETAIL" && (order.lineType !== "RETAIL" || isRxOrder(order) || isColorLensOrder(order))) {
     return false;
   }
-  if (filters.orderKind === "WHOLESALE" && order.lineType !== "WHOLESALE") return false;
+  if (filters.orderKind === "WHOLESALE" && (order.lineType !== "WHOLESALE" || order.isBill)) return false;
+  if (filters.orderKind === "BILL" && !order.isBill) return false;
   if (filters.dateFrom) {
     const from = new Date(filters.dateFrom);
     if (!Number.isNaN(from.getTime()) && new Date(order.createdAt) < from) return false;
@@ -478,6 +497,7 @@ export function getOrderCatalogLens(order: AdminOrder): AdminOrderLens | null {
 }
 
 export function formatCatalogSummary(order: AdminOrder) {
+  if (order.isBill) return order.billSummary?.trim() ? `Bill · ${order.billSummary.trim()}` : "Bill";
   if (order.catalogLabel?.trim()) return order.catalogLabel.trim();
   if (order.lensProductPowerId || order.lensProductPower) {
     const variant = order.lensProductPower?.lensProductVariant;
@@ -636,6 +656,7 @@ export function matchesOrderSearch(order: AdminOrder, query: string) {
     status.includes(q) ||
     lens.includes(q) ||
     notes.includes(q) ||
+    (order.billSummary?.toLowerCase().includes(q) ?? false) ||
     order.id.toLowerCase().includes(q)
   );
 }
@@ -1062,7 +1083,9 @@ export type AdminCatalogPowerHit = {
   skuCode: string;
   name: string;
   family: string;
+  familyCode?: string;
   base: string;
+  coating?: string | null;
   sph: number;
   cyl: number;
   axis: number | null;
@@ -1072,7 +1095,20 @@ export type AdminCatalogPowerHit = {
   available: number;
   skuGroupId?: string | null;
   variantName?: string;
+  gstProfileId?: string | null;
+  gstProfileName?: string | null;
+  hsnCode?: string | null;
+  gstRatePercent?: number | null;
 };
+
+export type AdminCatalogQuickIndex = {
+  items: AdminCatalogPowerHit[];
+  truncated: boolean;
+};
+
+export async function fetchAdminCatalogQuickIndex(): Promise<AdminCatalogQuickIndex> {
+  return adminFetch<AdminCatalogQuickIndex>("/api/admin/catalog/powers/quick-index");
+}
 
 export async function searchAdminCatalogPowers(params: {
   q?: string;

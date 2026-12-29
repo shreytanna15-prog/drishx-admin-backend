@@ -25,6 +25,8 @@ export type OrderLegacyLensDisplay = {
 };
 
 export type OrderCatalogLabelInput = {
+  isBill?: boolean | null;
+  billSummary?: string | null;
   lensType?: string | null;
   sph?: number | null | unknown;
   cyl?: number | null | unknown;
@@ -106,6 +108,10 @@ export function formatOrderCatalogLabel(
   order: OrderCatalogLabelInput,
   options?: { includeSku?: boolean }
 ): string {
+  if (order.isBill) {
+    const summary = order.billSummary?.trim();
+    return summary ? `Bill · ${summary}` : "Bill";
+  }
   const groupLabel = order.productSkuGroupLabel?.trim();
   if (groupLabel) {
     if (options?.includeSku) {

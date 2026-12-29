@@ -32,6 +32,11 @@ import {
 import { notifyAdminsOfReturnSubmitted, notifyCustomerOfReturnSubmittedOnBehalf } from "../../lib/staff-notifications";
 import { requireStaffPermission } from "../../lib/staff-access";
 import { getSignedOrderImageUrl } from "../../lib/supabase-storage";
+import {
+  assertExtraItemReturnCapacity,
+  loadBillReturnLines,
+  resolveBillReturnLine,
+} from "../../lib/billing/bill-returns";
 
 type ReturnItemInput = {
   orderId?: unknown;
@@ -41,6 +46,7 @@ type ReturnItemInput = {
   itemRemarks?: unknown;
   lensLabel?: unknown;
   lensProductPowerId?: unknown;
+  extraItemLineId?: unknown;
   requestedSph?: unknown;
   requestedCyl?: unknown;
   requestedAxis?: unknown;
@@ -208,6 +214,7 @@ export async function POST(req: NextRequest) {
     }
 
     const byOrderId = new Map(orders.map((order) => [order.id, order]));
+    const billLines = await loadBillReturnLines(orders.filter((o) => o.isBill).map((o) => o.id));
     const normalizedItems = await Promise.all(
       itemsInput.map(async (item) => {
         const orderId = String(item?.orderId ?? "").trim();
@@ -221,6 +228,39 @@ export async function POST(req: NextRequest) {
           quantity <= 0
         ) {
           throw new ReturnEligibilityError("Invalid return item.");
+        }
+
+        if (order.isBill) {
+          const line = resolveBillReturnLine(billLines, {
+            orderId: order.id,
+            powerId: item?.lensProductPowerId,
+            extraItemLineId: item?.extraItemLineId,
+            quantity,
+            requestType,
+          });
+          return {
+            originalOrderId: order.id,
+            lensType: line.lensType,
+            lensId: null,
+            lensProductPowerId: line.lensProductPowerId,
+            extraItemLineId: line.extraItemLineId,
+            lensLabel: line.label,
+            quantity,
+            eye: line.eye,
+            reason,
+            itemRemarks: typeof item?.itemRemarks === "string" ? item.itemRemarks.trim() : null,
+            originalSph: line.sph,
+            originalCyl: line.cyl,
+            originalAxis: line.axis,
+            originalAdd: line.add,
+            requestedSph: null,
+            requestedCyl: null,
+            requestedAxis: null,
+            requestedAdd: null,
+          };
+        }
+        if (item?.extraItemLineId) {
+          throw new ReturnEligibilityError("Extra item returns are only available on bills.");
         }
 
         const lensLabel =
@@ -390,6 +430,14 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      await assertExtraItemReturnCapacity(
+        tx,
+        normalizedItems.map((i) => ({
+          extraItemLineId: "extraItemLineId" in i ? i.extraItemLineId : null,
+          quantity: i.quantity,
+        }))
+      );
+
       const request = await tx.returnRequest.create({
         data: {
           requestNumber: buildReturnRequestNumber(),
@@ -422,7 +470,7 @@ export async function POST(req: NextRequest) {
       });
 
       return request;
-    });
+    }, { maxWait: 10_000, timeout: 60_000 });
 
     const customer = await prisma.user.findUnique({
       where: { id: customerId },

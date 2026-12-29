@@ -20,13 +20,21 @@ import {
   loadPriorApprovedCreditsByOrderId,
   loadReservedReturnQuantitiesByOrderId,
   resolveApprovedCreditAmount,
+  returnCreditLineSelect,
   ReturnEligibilityError,
+  toReturnCreditItem,
+  toReturnCreditLine,
   validateRequestedReturnQuantities,
 } from "../../../../lib/return-eligibility";
 import {
   allocateReturnCreditAcrossInvoices,
+  estimateBillReturnCredit,
   estimateReturnCreditByOrder,
 } from "../../../../lib/return-credit";
+import {
+  assertExtraItemReturnCapacity,
+  setExtraItemReturnRestockedQuantity,
+} from "../../../../lib/billing/bill-returns";
 import {
   notifyCustomerOfReturnDecision,
   notifyEmployeeOfReturnAssigned,
@@ -94,6 +102,13 @@ export async function POST(
   if (!DECIDABLE_STATUSES.has(request.status)) {
     return NextResponse.json(
       { error: "This return request has already been decided or closed." },
+      { status: 400 }
+    );
+  }
+
+  if (decision === "REPLACEMENT" && request.items.some((item) => item.extraItemLineId)) {
+    return NextResponse.json(
+      { error: "Extra items can only be returned for credit." },
       { status: 400 }
     );
   }
@@ -197,7 +212,19 @@ export async function POST(
         throw new ReturnEligibilityError(qtyCheck.error);
       }
 
+      await assertExtraItemReturnCapacity(tx, live.items, id);
+
       for (const item of live.items) {
+        if (item.extraItemLineId) {
+          if (stockDisposition === "RETURN_TO_SALEABLE") {
+            await setExtraItemReturnRestockedQuantity({
+              tx, returnItemId: item.id, targetQuantity: Number(item.quantity),
+              actor: actorFromSession(session), request: buildAuditRequestContext(req),
+              reason: remarks || "Return approved for saleable stock",
+            });
+          }
+          continue;
+        }
         await tx.inventoryMovement.create({
           data: {
             returnRequestId: id,
@@ -251,12 +278,9 @@ export async function POST(
             cgstAmount: true,
             sgstAmount: true,
             igstAmount: true,
+            order: { select: { isBill: true } },
             lines: {
-              select: {
-                quantity: true,
-                unitPrice: true,
-                lineTotal: true,
-              },
+              select: returnCreditLineSelect,
               orderBy: { lineNumber: "asc" },
             },
           },
@@ -284,18 +308,12 @@ export async function POST(
               cgstAmount: Number(inv.cgstAmount),
               sgstAmount: Number(inv.sgstAmount),
               igstAmount: Number(inv.igstAmount),
-              lines: inv.lines.map((l) => ({
-                quantity: Number(l.quantity),
-                unitPrice: Number(l.unitPrice),
-                lineTotal: Number(l.lineTotal),
-              })),
+              lineSpecific: inv.order.isBill,
+              lines: inv.lines.map(toReturnCreditLine),
             },
           ])
         );
-        const creditItems = live.items.map((i) => ({
-          originalOrderId: i.originalOrderId,
-          quantity: Number(i.quantity),
-        }));
+        const creditItems = live.items.map(toReturnCreditItem);
         const priorCreditedByOrderId = await loadPriorApprovedCreditsByOrderId(
           tx,
           orderIds,
@@ -353,6 +371,12 @@ export async function POST(
             cgstAmount: Number(inv.cgstAmount),
             sgstAmount: Number(inv.sgstAmount),
             igstAmount: Number(inv.igstAmount),
+            lineTax: inv.order.isBill
+              ? estimateBillReturnCredit(
+                  invoicesByOrderId.get(inv.orderId)!,
+                  creditItems.filter((i) => i.originalOrderId === inv.orderId)
+                )
+              : undefined,
           })),
         });
         if (!allocation.ok) {
@@ -433,12 +457,13 @@ export async function POST(
             userId: request.customerId,
             assignedToId: assignedEmployeeId,
             assignedAt: new Date(),
-            lineType: originalOrder.lineType,
+            lineType: originalOrder.isBill ? "RETAIL" : originalOrder.lineType,
             wholesaleSpec:
-              originalOrder.wholesaleSpec === null
+              originalOrder.isBill || originalOrder.wholesaleSpec === null
                 ? Prisma.JsonNull
                 : (originalOrder.wholesaleSpec as Prisma.InputJsonValue),
-            lensType: originalOrder.lensType,
+            lensType: originalOrder.isBill ? item.lensType : originalOrder.lensType,
+            lensProductPowerId: originalOrder.isBill ? item.lensProductPowerId : undefined,
             singleVisionLensId: originalOrder.singleVisionLensId,
             kryptokLensId: originalOrder.kryptokLensId,
             progressiveLensId: originalOrder.progressiveLensId,
@@ -450,10 +475,10 @@ export async function POST(
             pickedQuantity: 0,
             unitPrice: 0,
             totalAmount: 0,
-            sph: item.requestedSph ?? originalOrder.sph,
-            cyl: item.requestedCyl ?? originalOrder.cyl,
-            axis: item.requestedAxis ?? originalOrder.axis,
-            add: item.requestedAdd ?? originalOrder.add,
+            sph: item.requestedSph ?? (originalOrder.isBill ? item.originalSph : originalOrder.sph),
+            cyl: item.requestedCyl ?? (originalOrder.isBill ? item.originalCyl : originalOrder.cyl),
+            axis: item.requestedAxis ?? (originalOrder.isBill ? item.originalAxis : originalOrder.axis),
+            add: item.requestedAdd ?? (originalOrder.isBill ? item.originalAdd : originalOrder.add),
             eye: item.eye ?? originalOrder.eye,
             status: "PENDING",
             notes: `[Replacement Order] ${remarks || `Created from return request ${request.requestNumber}`}`,
@@ -489,7 +514,7 @@ export async function POST(
           remarks ||
           `Approved as replacement. Assigned to ${assignedEmployeeLabel}.`,
       });
-    });
+    }, { maxWait: 10_000, timeout: 60_000 });
 
     const auditCtx = buildAuditRequestContext(req);
     await recordAuditEvent(prisma, {

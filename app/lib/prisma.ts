@@ -72,8 +72,13 @@ function createPgPool(rawUrl: string): Pool {
     base.host?.includes("supabase") ||
       base.connectionString?.includes("supabase")
   );
+  const isTransactionPooler =
+    isSupabase &&
+    (base.port === 6543 ||
+      Boolean(base.connectionString?.includes(":6543/")) ||
+      normalizeDatabaseUrl(rawUrl).includes(":6543/"));
 
-  const defaultMax = isSupabase ? 2 : 5;
+  const defaultMax = isTransactionPooler ? 6 : isSupabase ? 2 : 5;
   const max = Number(getEnv().DATABASE_POOL_MAX ?? defaultMax);
 
   const nextPool = new Pool({
@@ -111,6 +116,8 @@ if (
   (typeof (globalForPrisma.prisma as { catalogProductLine?: unknown })
     .catalogProductLine === "undefined" ||
     typeof (globalForPrisma.prisma as { staffRole?: unknown }).staffRole ===
+      "undefined" ||
+    typeof (globalForPrisma.prisma as { gstProfile?: unknown }).gstProfile ===
       "undefined")
 ) {
   void globalForPrisma.prisma.$disconnect().catch(() => undefined);

@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSessionOrUnauthorized } from "../../../lib/session-auth";
 import { prisma } from "../../../lib/prisma";
 import { redactInvoiceLinesForCustomer } from "../../../lib/finance/invoice-customer-redaction";
+import { getCompanyFinanceSettings } from "@/app/lib/finance/company-settings";
+import { buildInvoiceDocument } from "@/app/lib/billing/invoice-document";
 
 // GET /api/invoices/:id
 // Access: ADMIN | EMPLOYEE | CUSTOMER (customer can only view own invoice)
@@ -65,7 +67,14 @@ export async function GET(
       });
     }
 
-    return NextResponse.json(invoice);
+    const [settings, user] = await Promise.all([
+      getCompanyFinanceSettings(),
+      prisma.user.findUniqueOrThrow({ where: { id: invoice.userId } }),
+    ]);
+    return NextResponse.json({
+      ...invoice,
+      document: buildInvoiceDocument({ ...invoice, user }, settings),
+    });
   } catch (error) {
     console.error("GET /api/invoices/[id] error:", error);
     return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });

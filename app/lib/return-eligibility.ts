@@ -5,6 +5,7 @@
  */
 
 import type { Prisma, PrismaClient } from "@prisma/client";
+import type { ReturnCreditInvoiceLineSnapshot, ReturnCreditItemInput } from "./return-credit";
 import { prisma } from "@/app/lib/prisma";
 import {
   estimateReturnCreditFallback,
@@ -34,6 +35,55 @@ export {
 } from "./return-eligibility-policy";
 
 type Db = Prisma.TransactionClient | PrismaClient;
+
+export const returnCreditItemSelect = {
+  originalOrderId: true,
+  quantity: true,
+  lensProductPowerId: true,
+  extraItemLineId: true,
+} satisfies Prisma.ReturnRequestItemSelect;
+
+export function toReturnCreditItem(item: {
+  originalOrderId: string;
+  quantity: number;
+  lensProductPowerId?: string | null;
+  extraItemLineId?: string | null;
+}): ReturnCreditItemInput {
+  return {
+    originalOrderId: item.originalOrderId,
+    quantity: Number(item.quantity),
+    lensProductPowerId: item.lensProductPowerId ?? null,
+    extraItemLineId: item.extraItemLineId ?? null,
+  };
+}
+
+export const returnCreditLineSelect = {
+  quantity: true,
+  unitPrice: true,
+  lineTotal: true,
+  taxableAmount: true,
+  cgstAmount: true,
+  sgstAmount: true,
+  igstAmount: true,
+  extraItemLineId: true,
+  wholesaleLineItem: { select: { lensProductPowerId: true } },
+} satisfies Prisma.InvoiceLineSelect;
+
+export function toReturnCreditLine(
+  l: Prisma.InvoiceLineGetPayload<{ select: typeof returnCreditLineSelect }>
+): ReturnCreditInvoiceLineSnapshot {
+  return {
+    quantity: Number(l.quantity),
+    unitPrice: Number(l.unitPrice),
+    lineTotal: Number(l.lineTotal),
+    lensProductPowerId: l.wholesaleLineItem?.lensProductPowerId ?? null,
+    extraItemLineId: l.extraItemLineId,
+    taxableAmount: Number(l.taxableAmount),
+    cgstAmount: Number(l.cgstAmount),
+    sgstAmount: Number(l.sgstAmount),
+    igstAmount: Number(l.igstAmount),
+  };
+}
 
 export async function loadReservedReturnQuantitiesByOrderId(
   db: Db,
@@ -116,7 +166,7 @@ export async function loadPriorApprovedCreditsByOrderId(
       creditNote: { select: { amount: true } },
       items: {
         where: { originalOrderId: { in: orderIds } },
-        select: { originalOrderId: true, quantity: true },
+        select: returnCreditItemSelect,
       },
     },
   });
@@ -145,7 +195,9 @@ export async function loadPriorApprovedCreditsByOrderId(
     const weights = [...qtyByOrder.entries()].map(([orderId, quantity]) => ({
       orderId,
       weight: estimateReturnCreditFallback({
-        items: [{ originalOrderId: orderId, quantity }],
+        items: pricing.invoicesByOrderId?.get(orderId)?.lineSpecific
+          ? ret.items.filter((i) => i.originalOrderId === orderId).map(toReturnCreditItem)
+          : [{ originalOrderId: orderId, quantity }],
         ordersById: pricing.ordersById,
         invoicesByOrderId: pricing.invoicesByOrderId,
       }),
@@ -244,7 +296,7 @@ export async function getEligibleCreditAmountForReturnRequest(
     where: { id: returnRequestId },
     select: {
       items: {
-        select: { originalOrderId: true, quantity: true },
+        select: returnCreditItemSelect,
       },
     },
   });
@@ -267,8 +319,9 @@ export async function getEligibleCreditAmountForReturnRequest(
     select: {
       orderId: true,
       amount: true,
+      order: { select: { isBill: true } },
       lines: {
-        select: { quantity: true, unitPrice: true, lineTotal: true },
+        select: returnCreditLineSelect,
         orderBy: { lineNumber: "asc" },
       },
     },
@@ -290,11 +343,8 @@ export async function getEligibleCreditAmountForReturnRequest(
       {
         orderId: inv.orderId,
         amount: Number(inv.amount),
-        lines: inv.lines.map((l) => ({
-          quantity: Number(l.quantity),
-          unitPrice: Number(l.unitPrice),
-          lineTotal: Number(l.lineTotal),
-        })),
+        lineSpecific: inv.order.isBill,
+        lines: inv.lines.map(toReturnCreditLine),
       },
     ])
   );
@@ -305,10 +355,7 @@ export async function getEligibleCreditAmountForReturnRequest(
     { ordersById, invoicesByOrderId }
   );
   return computeMaxEligibleCredit({
-    items: request.items.map((i) => ({
-      originalOrderId: i.originalOrderId,
-      quantity: Number(i.quantity),
-    })),
+    items: request.items.map(toReturnCreditItem),
     ordersById,
     invoicesByOrderId,
     priorCreditedByOrderId,

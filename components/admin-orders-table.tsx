@@ -325,6 +325,7 @@ function AdminOrdersTableImpl({
       { value: "", label: "All kinds" },
       { value: "RETAIL", label: "Catalog retail" },
       { value: "WHOLESALE", label: "Wholesale" },
+      { value: "BILL", label: "Bill" },
       ...(hideRxOrderKind ? [] : [{ value: "RX", label: "RX" }]),
       { value: "COLOR", label: "Color lens" },
     ];
@@ -489,7 +490,7 @@ function AdminOrdersTableImpl({
                           {formatOrderDisplayId(order)}
                         </span>
                         <div className="mt-0.5 text-xs text-(--brand-text-muted)">
-                          {order.lineType === "WHOLESALE" ? "Wholesale" : "Retail"}
+                          {order.isBill ? "Bill" : order.lineType === "WHOLESALE" ? "Wholesale" : "Retail"}
                           {order.assignedTo
                             ? ` · ${order.assignedTo.name?.trim() || order.assignedTo.email}`
                             : ""}
@@ -510,10 +511,10 @@ function AdminOrdersTableImpl({
                       </TableCell>
                       <TableCell className="align-top">
                         <div className="text-(--brand-text)">
-                          {formatLensType(order.lensType)}
+                          {order.isBill ? "Bill" : formatLensType(order.lensType)}
                         </div>
                         <div className="mt-0.5 max-w-56 text-xs text-(--brand-text-muted)">
-                          {formatPrescription(order)}
+                          {order.isBill ? order.billSummary : formatPrescription(order)}
                         </div>
                         {order.hasOrderImage || order.orderImageUrl ? (
                           <span className="mt-1 inline-block text-xs font-semibold text-(--brand-link)">

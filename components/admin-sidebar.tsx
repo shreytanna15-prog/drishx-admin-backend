@@ -22,6 +22,7 @@ import {
   List,
   Package,
   Pencil,
+  Percent,
   Plus,
   Receipt,
   RotateCcw,
@@ -207,6 +208,11 @@ const NAV_SECTIONS: NavSection[] = [
         icon: Tags,
         href: "/inventory/attributes",
       },
+      {
+        title: "Extra items",
+        icon: Package,
+        href: "/inventory/extra-items",
+      },
     ],
   },
   {
@@ -229,6 +235,11 @@ const NAV_SECTIONS: NavSection[] = [
   {
     title: "Finance",
     items: [
+      {
+        title: "Create bill",
+        icon: Plus,
+        href: "/finance/bills/new",
+      },
       {
         title: "Sales & Invoices",
         icon: Receipt,
@@ -259,6 +270,11 @@ const NAV_SECTIONS: NavSection[] = [
         title: "Pricing tiers",
         icon: CircleDollarSign,
         href: "/finance/pricing-tiers",
+      },
+      {
+        title: "Taxes",
+        icon: Percent,
+        href: "/finance/taxes",
       },
       {
         title: "Finance Settings",

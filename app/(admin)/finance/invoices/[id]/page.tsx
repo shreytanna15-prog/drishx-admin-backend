@@ -1,245 +1,199 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
+import { AdminConfirmDialog } from "@/components/admin-confirm-dialog";
+import { AdminModal } from "@/components/admin-modal";
 import { AdminPage } from "@/components/admin-shell";
 import { DetailSkeleton } from "@/components/admin-skeletons";
-import { AdminApiError } from "@/app/lib/admin-api";
-import { recordFinancePayment } from "@/app/lib/admin-finance-payments";
+import { InvoiceDocumentView } from "@/components/billing/bill-document";
+import { BillingError, BillingField, billingCardClass, billingInputClass, money } from "@/components/billing/billing-ui";
+import { InvoicePaymentForm } from "@/components/billing/invoice-payment-form";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import {
-  formatInvoiceMoney,
-  formatInvoicePieceRate,
-  getAdminInvoice,
-  openAdminInvoiceTaxPdf,
-} from "@/app/lib/admin-invoices";
+import { AdminApiError } from "@/app/lib/admin-api";
+import { openAdminInvoiceTaxPdf } from "@/app/lib/admin-invoices";
+import { formatBillDate, toBillDateString } from "@/app/lib/billing/bill-dates";
+import { useInvoiceActions } from "@/app/lib/modules/billing/mutation/use-billing-mutations";
+import { useGetBill, useGetInvoice } from "@/app/lib/modules/billing/query/use-billing";
+import { useGetOrder } from "@/app/lib/modules/orders/query/use-get-order";
+import { cn } from "@/lib/utils";
 
-type InvoiceDetail = {
-  id: string;
-  invoiceNumber: string;
-  amount: number | string;
-  amountPaid: number | string;
-  amountOutstanding: number | string;
-  status: string;
-  taxableAmount: number | string;
-  cgstAmount: number | string;
-  sgstAmount: number | string;
-  igstAmount: number | string;
-  isInterState: boolean;
-  placeOfSupplyState: string | null;
-  taxIncomplete: boolean;
-  userId: string;
-  user: {
-    businessName: string | null;
-    name: string | null;
-    email: string;
-    creditLimit: number | string | null;
-  };
-  lines: Array<{
-    id: string;
-    description: string;
-    powerLabel: string | null;
-    hsnCode: string | null;
-    quantity: number | string;
-    listUnitPrice: number | string | null;
-    unitPrice: number | string;
-    discountAmount: number | string;
-    gstRatePercent: number | string;
-    taxableAmount: number | string;
-    lineTotal: number | string;
-  }>;
-};
+const AdminCreateReturnPanel = dynamic(
+  () => import("@/components/admin-create-return-panel").then((m) => m.AdminCreateReturnPanel),
+  { ssr: false }
+);
+
+function BillReturn({ orderId }: { orderId: string }) {
+  const router = useRouter();
+  const order = useGetOrder(orderId);
+  if (order.error) return <BillingError error={order.error} onRetry={() => void order.refetch()} />;
+  if (!order.data) return <p className="text-sm text-(--brand-text-muted)">Loading items…</p>;
+  return <AdminCreateReturnPanel seedOrder={order.data} compact onCreated={(rid) => router.push(`/returns/${rid}`)} />;
+}
+
+type Dialog = "pay" | "handover" | "cancel" | "return" | null;
 
 export default function InvoiceDetailPage() {
-  const params = useParams();
-  const id = String(params.id);
-  const [invoice, setInvoice] = useState<InvoiceDetail | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [payAmount, setPayAmount] = useState("");
-  const [payRef, setPayRef] = useState("");
-  const [busy, setBusy] = useState(false);
+  const id = String(useParams().id);
+  const query = useGetInvoice(id);
+  const invoice = query.data;
+  const isBill = Boolean(invoice?.order?.isBill);
+  const billQuery = useGetBill(isBill ? id : null);
+  const bill = isBill ? billQuery.data : undefined;
+  const [dialog, setDialog] = useState<Dialog>(null);
+  const [cancelReason, setCancelReason] = useState("");
   const [pdfBusy, setPdfBusy] = useState(false);
+  const [pdfError, setPdfError] = useState("");
 
-  useEffect(() => {
-    void getAdminInvoice<InvoiceDetail>(id)
-      .then((d) => {
-        setInvoice(d);
-        setPayAmount(String(Number(d.amountOutstanding) || ""));
-      })
-      .catch((err) =>
-        setError(err instanceof AdminApiError ? err.message : "Failed to load.")
-      )
-      .finally(() => setLoading(false));
-  }, [id]);
-
-  async function recordPayment() {
-    if (!invoice) return;
-    setBusy(true);
-    try {
-      await recordFinancePayment({
-        customerId: invoice.userId,
-        amount: Number(payAmount),
-        mode: "UPI",
-        reference: payRef,
-        allocations: [{ invoiceId: invoice.id, amount: Number(payAmount) }],
-      });
-      const refreshed = await getAdminInvoice<InvoiceDetail>(id);
-      setInvoice(refreshed);
-      setPayAmount(String(Number(refreshed.amountOutstanding) || ""));
-    } catch (err) {
-      setError(err instanceof AdminApiError ? err.message : "Payment failed.");
-    } finally {
-      setBusy(false);
-    }
-  }
+  const actions = useInvoiceActions(() => {
+    setDialog(null);
+    void query.refetch();
+    void billQuery.refetch();
+  });
+  const close = () => setDialog(null);
 
   async function openTaxInvoicePdf() {
     if (!invoice || pdfBusy) return;
-    setError("");
+    setPdfError("");
     setPdfBusy(true);
     // Open blank tab synchronously so popup blockers allow the later blob URL.
-    const popup =
-      typeof window !== "undefined"
-        ? window.open("about:blank", "_blank")
-        : null;
+    const popup = window.open("about:blank", "_blank");
     try {
       await openAdminInvoiceTaxPdf(invoice.id, { popup });
     } catch (err) {
-      setError(
-        err instanceof AdminApiError
-          ? err.message
-          : "Failed to open tax invoice."
-      );
+      setPdfError(err instanceof AdminApiError ? err.message : "Failed to open tax invoice.");
     } finally {
       setPdfBusy(false);
     }
   }
 
+  const outstanding = Number(invoice?.amountOutstanding ?? 0);
+  const closed = invoice?.status === "CANCELLED" || invoice?.status === "VOID";
+  const canPay = outstanding > 0 && !closed;
+
   return (
-    <AdminPage
-      title={invoice?.invoiceNumber ?? "Invoice"}
-      subtitle="Tax invoice detail"
-    >
-      <Link
-        href="/finance/invoices"
-        className="mb-4 inline-block text-sm text-(--brand-primary) hover:underline"
-      >
-        ← Invoices
-      </Link>
-      {error ? <p className="mb-4 text-sm text-red-400">{error}</p> : null}
-      {loading || !invoice ? (
-        <DetailSkeleton cards={2} />
+    <AdminPage title={invoice?.invoiceNumber ?? "Invoice"} subtitle={isBill ? "Bill" : "Tax invoice detail"}>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex gap-4 text-sm">
+          <Link href="/finance/invoices" className="text-(--brand-primary) hover:underline">
+            ← Invoices
+          </Link>
+          {invoice?.order ? (
+            <Link href={`/orders/${invoice.order.id}`} className="text-(--brand-link) hover:underline">
+              Order {invoice.order.orderNumber ?? ""} · {invoice.order.status}
+            </Link>
+          ) : null}
+        </div>
+        {invoice ? (
+          <div className="flex flex-wrap gap-2">
+            {bill?.canEdit ? (
+              <Button asChild size="sm" variant="outline">
+                <Link href={`/finance/bills/${invoice.id}/edit`}>Edit</Link>
+              </Button>
+            ) : null}
+            {canPay ? (
+              <Button size="sm" onClick={() => setDialog("pay")}>
+                Record payment
+              </Button>
+            ) : null}
+            {bill?.canHandover ? (
+              <Button size="sm" variant="outline" onClick={() => setDialog("handover")}>
+                Hand over goods
+              </Button>
+            ) : null}
+            {bill && bill.orderStatus !== "CANCELLED" ? (
+              <Button size="sm" variant="outline" onClick={() => setDialog("return")}>
+                Create return
+              </Button>
+            ) : null}
+            {bill?.canCancel ? (
+              <Button size="sm" variant="outline" onClick={() => setDialog("cancel")}>
+                Cancel bill
+              </Button>
+            ) : null}
+            <Button variant="outline" size="sm" disabled={pdfBusy} onClick={() => void openTaxInvoicePdf()}>
+              {pdfBusy ? "Opening…" : "Open tax invoice PDF"}
+            </Button>
+          </div>
+        ) : null}
+      </div>
+      <BillingError error={query.error} onRetry={() => void query.refetch()} />
+      <BillingError error={billQuery.error} onRetry={() => void billQuery.refetch()} />
+      <BillingError error={pdfError} />
+      {!invoice ? (
+        query.error ? null : <DetailSkeleton cards={2} />
       ) : (
-        <div className="space-y-5">
-          {invoice.taxIncomplete ? (
-            <p className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
-              Tax used company defaults (HSN/GST). Configure product HSN in catalog or Finance Settings.
+        <div className="space-y-4">
+          {bill?.lockReason ? (
+            <p
+              className="rounded-xl border border-(--brand-card-border) bg-(--brand-card) px-3 py-2 text-sm text-(--brand-text-muted)"
+              data-testid="bill-lock-reason"
+            >
+              {bill.lockReason}
             </p>
           ) : null}
-          <div className="grid gap-4 lg:grid-cols-2">
-            <div className="rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-4">
-              <p className="text-xs uppercase text-(--brand-label)">Customer</p>
-              <p className="mt-1 font-semibold">
-                {invoice.user.businessName || invoice.user.name || invoice.user.email}
-              </p>
-              <p className="mt-3 text-xs uppercase text-(--brand-label)">Status</p>
-              <p className="font-semibold">{invoice.status}</p>
-              <p className="mt-3 text-xs uppercase text-(--brand-label)">Place of supply</p>
-              <p>
-                {invoice.placeOfSupplyState || "—"}{" "}
-                ({invoice.isInterState ? "IGST" : "CGST+SGST"})
-              </p>
-            </div>
-            <div className="rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-4">
-              <p className="text-sm">
-                Taxable {formatInvoiceMoney(invoice.taxableAmount)} · CGST{" "}
-                {formatInvoiceMoney(invoice.cgstAmount)} · SGST{" "}
-                {formatInvoiceMoney(invoice.sgstAmount)} · IGST{" "}
-                {formatInvoiceMoney(invoice.igstAmount)}
-              </p>
-              <p className="mt-2 text-2xl font-bold">
-                {formatInvoiceMoney(invoice.amount)}
-              </p>
-              <p className="text-sm text-(--brand-text-muted)">
-                Paid {formatInvoiceMoney(invoice.amountPaid)} · Outstanding{" "}
-                {formatInvoiceMoney(invoice.amountOutstanding)}
-              </p>
-              <Button
-                className="mt-4"
-                variant="outline"
-                size="sm"
-                disabled={pdfBusy}
-                onClick={() => void openTaxInvoicePdf()}
-              >
-                {pdfBusy ? "Opening…" : "Open tax invoice PDF"}
-              </Button>
-            </div>
-          </div>
-          <div className="overflow-x-auto rounded-2xl border border-(--brand-card-border) bg-(--brand-card)">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-(--brand-card-border) text-left text-(--brand-label)">
-                  <th className="px-4 py-2">Item</th>
-                  <th className="px-4 py-2">HSN</th>
-                  <th className="px-4 py-2">Qty</th>
-                  <th className="px-4 py-2">List /pc</th>
-                  <th className="px-4 py-2">Unit /pc</th>
-                  <th className="px-4 py-2">Discount</th>
-                  <th className="px-4 py-2">Taxable</th>
-                  <th className="px-4 py-2">GST%</th>
-                  <th className="px-4 py-2">Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {invoice.lines.map((l) => (
-                  <tr key={l.id} className="border-b border-(--brand-card-border)">
-                    <td className="px-4 py-2">
-                      {l.description}
-                      {l.powerLabel ? (
-                        <span className="block text-xs text-(--brand-label)">
-                          {l.powerLabel}
-                        </span>
-                      ) : null}
-                    </td>
-                    <td className="px-4 py-2">{l.hsnCode}</td>
-                    <td className="px-4 py-2">{Number(l.quantity)}</td>
-                    <td className="px-4 py-2">{l.listUnitPrice == null ? "—" : formatInvoicePieceRate(l.listUnitPrice)}</td>
-                    <td className="px-4 py-2">{formatInvoicePieceRate(l.unitPrice)}</td>
-                    <td className="px-4 py-2">{formatInvoiceMoney(l.discountAmount)}</td>
-                    <td className="px-4 py-2">{formatInvoiceMoney(l.taxableAmount)}</td>
-                    <td className="px-4 py-2">{Number(l.gstRatePercent)}%</td>
-                    <td className="px-4 py-2">{formatInvoiceMoney(l.lineTotal)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {Number(invoice.amountOutstanding) > 0 ? (
-            <div className="flex flex-wrap items-end gap-2 rounded-2xl border border-(--brand-card-border) bg-(--brand-card) p-4">
-              <label className="text-sm">
-                Record payment
-                <Input
-                  className="mt-1 w-36"
-                  value={payAmount}
-                  onChange={(e) => setPayAmount(e.target.value)}
-                />
-              </label>
-              <label className="text-sm">
-                UTR / ref
-                <Input
-                  className="mt-1 w-48"
-                  value={payRef}
-                  onChange={(e) => setPayRef(e.target.value)}
-                />
-              </label>
-              <Button disabled={busy} onClick={() => void recordPayment()}>
-                Save payment
-              </Button>
-            </div>
+          {invoice.taxIncomplete ? (
+            <p className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
+              Tax used company defaults (HSN/GST). Configure GST profiles under Finance → Taxes.
+            </p>
           ) : null}
+          <InvoiceDocumentView doc={invoice.document} />
+          {invoice.paymentAllocations.length > 0 ? (
+            <section className={cn(billingCardClass, "p-4")}>
+              <h3 className="mb-2 text-sm font-semibold text-(--brand-text)">Payments</h3>
+              <ul className="space-y-1 text-sm text-(--brand-text-muted)">
+                {invoice.paymentAllocations.map((a) => (
+                  <li key={a.id} className="flex flex-wrap justify-between gap-2">
+                    <span>
+                      {formatBillDate(toBillDateString(new Date(a.payment.paidAt)))} · {a.payment.mode}
+                      {a.payment.reference ? ` · ${a.payment.reference}` : ""}
+                    </span>
+                    <span className="tabular-nums text-(--brand-text)">{money(a.amount)}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+          <AdminModal open={dialog === "pay"} onOpenChange={(o) => !o && close()} title="Record payment">
+            <InvoicePaymentForm
+              key={outstanding}
+              outstanding={outstanding}
+              pending={actions.pay.pending}
+              error={actions.pay.error}
+              onSubmit={(v) => void actions.pay.mutate({ ...v, customerId: invoice.userId, invoiceId: invoice.id })}
+            />
+          </AdminModal>
+          <AdminModal open={dialog === "return"} onOpenChange={(o) => !o && close()} title="Create return" size="xl">
+            {dialog === "return" ? <BillReturn orderId={invoice.orderId} /> : null}
+          </AdminModal>
+          <AdminConfirmDialog
+            open={dialog === "handover"}
+            title="Hand over goods?"
+            description="This deducts stock for every item and completes the order."
+            confirmLabel="Hand over"
+            busy={actions.handover.pending}
+            error={actions.handover.error?.message}
+            onConfirm={() => void actions.handover.mutate(invoice.id)}
+            onCancel={close}
+          />
+          <AdminConfirmDialog
+            open={dialog === "cancel"}
+            title="Cancel this bill?"
+            description="The order is cancelled and reserved stock is released."
+            confirmLabel="Cancel bill"
+            cancelLabel="Keep bill"
+            tone="destructive"
+            busy={actions.cancel.pending}
+            error={actions.cancel.error?.message}
+            onConfirm={() => void actions.cancel.mutate({ orderId: invoice.orderId, reason: cancelReason.trim() })}
+            onCancel={close}
+          >
+            <BillingField label="Reason">
+              <input className={billingInputClass} value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} />
+            </BillingField>
+          </AdminConfirmDialog>
         </div>
       )}
     </AdminPage>

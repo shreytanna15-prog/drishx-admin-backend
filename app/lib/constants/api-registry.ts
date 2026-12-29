@@ -35,6 +35,16 @@ export const QUERY_REGISTRY = {
   getSupplierPhraseMaps: "getSupplierPhraseMaps",
   getSupplierUnknownPhrases: "getSupplierUnknownPhrases",
   searchSupplierMapVariants: "searchSupplierMapVariants",
+  getGstProfiles: "getGstProfiles",
+  getGstProductOverrides: "getGstProductOverrides",
+  getExtraItems: "getExtraItems",
+  getExtraItem: "getExtraItem",
+  getBillContext: "getBillContext",
+  getBillQuote: "getBillQuote",
+  getBill: "getBill",
+  getInvoice: "getInvoice",
+  getBillPowerSearch: "getBillPowerSearch",
+  getBillPowerQuickIndex: "getBillPowerQuickIndex",
 } as const;
 
 export const MUTATION_REGISTRY = {
@@ -57,6 +67,18 @@ export const MUTATION_REGISTRY = {
   patchSupplierProductAlias: "patchSupplierProductAlias",
   upsertSupplierPhraseMap: "upsertSupplierPhraseMap",
   deleteSupplierPhraseMap: "deleteSupplierPhraseMap",
+  saveGstProfile: "saveGstProfile",
+  deleteGstProfile: "deleteGstProfile",
+  assignGstProfile: "assignGstProfile",
+  saveExtraItem: "saveExtraItem",
+  deleteExtraItem: "deleteExtraItem",
+  adjustExtraItemStock: "adjustExtraItemStock",
+  uploadExtraItemImage: "uploadExtraItemImage",
+  saveBill: "saveBill",
+  handoverBill: "handoverBill",
+  cancelBill: "cancelBill",
+  recordInvoicePayment: "recordInvoicePayment",
+  pickExtraItemLine: "pickExtraItemLine",
 } as const;
 
 export type QueryRegistryKey =

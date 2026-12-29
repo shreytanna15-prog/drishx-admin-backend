@@ -23,6 +23,14 @@ import {
   type CatalogWholesaleLine,
 } from "./catalog/catalog-order-stock";
 import { getCatalogReservedForPowers } from "./catalog/catalog-stock-position";
+import {
+  asStockError,
+  billStockTotals,
+  loadBillStockLines,
+  pickBillLines,
+  restoreBillLines,
+} from "./billing/bill-stock";
+import { changeExtraItemLinePicked } from "./extra-items/stock";
 
 export type StockAuditOptions = {
   actorUserId?: string;
@@ -142,7 +150,7 @@ export async function fulfillOrderPick(
   order: Order,
   audit?: StockAuditOptions
 ): Promise<Order> {
-  if (order.lensProductPowerId) {
+  if (order.lensProductPowerId || order.isBill) {
     return setOrderPickedQuantity(order, order.reservedQuantity, audit);
   }
   if (order.lineType === CartLineType.WHOLESALE && !getOrderLensId(order)) {
@@ -192,6 +200,17 @@ export async function setOrderPickedQuantity(
     await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${order.id} FOR UPDATE`;
     const current = await tx.order.findUnique({ where: { id: order.id } });
     if (!current) throw new Error("Order not found.");
+    if (current.isBill) {
+      if (current.status === OrderStatus.CANCELLED) {
+        throw new CatalogOrderStockError("This bill is cancelled.", 409, "ORDER_CANCELLED");
+      }
+      if (orderUpdate?.status && current.status !== order.status) {
+        throw new CatalogOrderStockError("This bill changed. Reload it and try again.", 409, "ORDER_CHANGED");
+      }
+      const target = Math.max(0, Math.min(current.quantity, Math.floor(newPickedQuantity)));
+      const pickedQuantity = await pickBillLines(tx, current.id, target, billStockActor(audit));
+      return tx.order.update({ where: { id: current.id }, data: { ...orderUpdate, pickedQuantity } });
+    }
     const lensId = getOrderLensId(current);
     const clamped = Math.max(0, Math.min(current.quantity, Math.floor(newPickedQuantity)));
     const delta = clamped - current.pickedQuantity;
@@ -287,6 +306,79 @@ export async function setOrderPickedQuantity(
       });
     }
     return updated;
+  }, { maxWait: 10_000, timeout: order.isBill ? 60_000 : 20_000 });
+}
+
+function billStockActor(audit?: StockAuditOptions) {
+  const actor: AuditActor = audit?.actorUserId
+    ? { actorType: "HUMAN", actorUserId: audit.actorUserId, actorName: audit.actorName ?? null }
+    : systemActor();
+  return { actor, actorUserId: audit?.actorUserId ?? null, request: audit?.request };
+}
+
+/** Applies a bill's pick and status change together. */
+export async function updateBillOrder(input: {
+  orderId: string;
+  fromStatus: OrderStatus;
+  pickedQuantity: number | null;
+  fillPick: boolean;
+  updateData: Prisma.OrderUpdateInput;
+  audit?: StockAuditOptions;
+}): Promise<Order> {
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${input.orderId} FOR UPDATE`;
+    const current = await tx.order.findUniqueOrThrow({ where: { id: input.orderId } });
+    if (current.status !== input.fromStatus) {
+      throw new CatalogOrderStockError("This bill changed. Reload it and try again.", 409, "ORDER_CHANGED");
+    }
+    const target = input.pickedQuantity ?? (input.fillPick ? current.reservedQuantity : null);
+    const pickedQuantity =
+      target === null
+        ? current.pickedQuantity
+        : await pickBillLines(
+            tx,
+            current.id,
+            Math.max(0, Math.min(current.quantity, Math.floor(target))),
+            billStockActor(input.audit)
+          );
+    return tx.order.update({ where: { id: current.id }, data: { ...input.updateData, pickedQuantity } });
+  }, { maxWait: 10_000, timeout: 60_000 });
+}
+
+/** Pick/restore one extra item line on a bill. */
+export async function setExtraItemLinePickedQuantity(
+  orderId: string,
+  lineId: string,
+  target: number,
+  audit?: StockAuditOptions
+): Promise<Order> {
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
+    const order = await tx.order.findUnique({ where: { id: orderId } });
+    if (!order) throw new CatalogOrderStockError("Order not found.", 404, "ORDER_NOT_FOUND");
+    if (!order.isBill) throw new CatalogOrderStockError("This order is not a bill.", 400, "NOT_A_BILL");
+    const pickableStatuses: OrderStatus[] = [
+      OrderStatus.PENDING, OrderStatus.PICKING,
+      OrderStatus.PARTIALLY_FULFILLED, OrderStatus.AWAITING_PROCUREMENT,
+    ];
+    if (!pickableStatuses.includes(order.status)) {
+      throw new CatalogOrderStockError("This order can no longer be picked.", 409, "PICK_NOT_ALLOWED");
+    }
+    const line = await tx.orderExtraItemLine.findFirst({ where: { id: lineId, orderId } });
+    if (!line) throw new CatalogOrderStockError("Extra item line not found.", 404, "LINE_NOT_FOUND");
+    await asStockError(() => changeExtraItemLinePicked(tx, line, target, audit?.actorUserId));
+    const { picked } = billStockTotals(await loadBillStockLines(tx, orderId));
+    const updated = await tx.order.update({ where: { id: orderId }, data: { pickedQuantity: picked } });
+    if (target !== line.pickedQuantity) {
+      await logOrderActivity(tx, {
+        orderId,
+        actorUserId: audit?.actorUserId,
+        action: "PICK_QTY_UPDATED",
+        message: `${line.name} picked quantity set to ${target}.`,
+        metadata: { extraItemLineId: lineId, pickedQuantity: target },
+      });
+    }
+    return updated;
   }, { maxWait: 10_000, timeout: 20_000 });
 }
 
@@ -327,7 +419,14 @@ export async function setCatalogWholesaleLinePickedQuantity(
         : systemActor(),
       request: audit?.request,
     });
-    const updated = await tx.order.update({ where: { id: orderId }, data: { pickedQuantity } });
+    const extraPicked = order.isBill
+      ? (await tx.orderExtraItemLine.aggregate({ where: { orderId }, _sum: { pickedQuantity: true } }))._sum
+          .pickedQuantity ?? 0
+      : 0;
+    const updated = await tx.order.update({
+      where: { id: orderId },
+      data: { pickedQuantity: pickedQuantity + extraPicked },
+    });
     if (target !== line.pickedQuantity) {
       await logOrderActivity(tx, {
         orderId,
@@ -343,7 +442,8 @@ export async function setCatalogWholesaleLinePickedQuantity(
 
 /** Restore inventory when a picked order is cancelled or deleted. */
 export async function restorePickedStock(
-  order: Pick<Order, "lineType" | "lensType" | "singleVisionLensId" | "kryptokLensId" | "progressiveLensId" | "lensProductPowerId" | "reservedQuantity" | "pickedQuantity" | "id">,
+  order: Pick<Order, "lineType" | "lensType" | "singleVisionLensId" | "kryptokLensId" | "progressiveLensId" | "lensProductPowerId" | "reservedQuantity" | "pickedQuantity" | "id"> &
+    Partial<Pick<Order, "isBill">>,
   audit?: StockAuditOptions,
   db?: import("@prisma/client").Prisma.TransactionClient | typeof import("./prisma").prisma
 ) {
@@ -368,6 +468,13 @@ export async function restorePickedStock(
 
   if (order.lineType === CartLineType.WHOLESALE && !getOrderLensId(order)) {
     const restoreWholesale = async (tx: import("@prisma/client").Prisma.TransactionClient) => {
+      const isBill =
+        order.isBill ??
+        (await tx.order.findUnique({ where: { id: order.id }, select: { isBill: true } }))?.isBill;
+      if (isBill) {
+        await restoreBillLines(tx, order.id, billStockActor(audit));
+        return;
+      }
       const lines = await loadCatalogWholesaleLines(order.id, tx);
       if (!isCatalogNativeWholesale(order, lines)) return;
       for (const line of lines) {
@@ -492,6 +599,14 @@ export async function fulfillProcurementOrder(orderId: string): Promise<Order | 
             tx, powerId, orderId, quantity: nextReserved - line.reservedQuantity,
             onHand: leaf.quantity, actor: systemActor(),
           });
+        }
+      }
+
+      if (live.isBill) {
+        const extras = await tx.orderExtraItemLine.findMany({ where: { orderId } });
+        for (const extra of extras) {
+          reservedTotal += extra.reservedQuantity;
+          if (extra.reservedQuantity < extra.quantity) fullyCovered = false;
         }
       }
 

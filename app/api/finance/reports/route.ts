@@ -70,6 +70,7 @@ export async function GET(req: NextRequest) {
   if (report === "power-wise") {
     const lines = await prisma.invoiceLine.findMany({
       where: {
+        extraItemLineId: null,
         invoice: {
           issuedAt: { gte: start, lte: end },
           status: { notIn: ["CANCELLED", "VOID"] },

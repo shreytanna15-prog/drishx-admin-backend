@@ -91,6 +91,55 @@ export const orderDetailInclude = {
   delivery: true,
 } satisfies Prisma.OrderInclude;
 
+async function loadBillOrderLines(order: {
+  id: string;
+  invoice: { id: string } | null;
+  wholesaleLineItems: Array<Prisma.WholesaleOrderLineItemGetPayload<object>>;
+}) {
+  const [extras, invoiceLines] = await Promise.all([
+    prisma.orderExtraItemLine.findMany({ where: { orderId: order.id }, orderBy: { createdAt: "asc" } }),
+    order.invoice
+      ? prisma.invoiceLine.findMany({
+          where: { invoiceId: order.invoice.id },
+          orderBy: { lineNumber: "asc" },
+          select: {
+            itemName: true,
+            description: true,
+            powerLabel: true,
+            unitLabel: true,
+            lineTotal: true,
+            wholesaleLineItemId: true,
+            extraItemLineId: true,
+          },
+        })
+      : [],
+  ]);
+  const lensById = new Map(order.wholesaleLineItems.map((l) => [l.id, l]));
+  const extraById = new Map(extras.map((l) => [l.id, l]));
+  return invoiceLines.flatMap((line) => {
+    const lens = line.wholesaleLineItemId ? lensById.get(line.wholesaleLineItemId) : undefined;
+    const extra = line.extraItemLineId ? extraById.get(line.extraItemLineId) : undefined;
+    const source = lens ?? extra;
+    if (!source) return [];
+    return [
+      {
+        id: source.id,
+        kind: lens ? ("LENS" as const) : ("EXTRA" as const),
+        name: line.itemName || extra?.name || line.description,
+        description: line.description,
+        powerLabel: line.powerLabel,
+        unitLabel: line.unitLabel ?? "pcs",
+        lensProductPowerId: lens?.lensProductPowerId ?? null,
+        quantity: source.quantity,
+        reservedQuantity: source.reservedQuantity,
+        pickedQuantity: source.pickedQuantity,
+        needsProcurement: lens?.needsProcurement ?? false,
+        lineTotal: Number(line.lineTotal),
+      },
+    ];
+  });
+}
+
 export async function serializeOrderDetail(
   order: NonNullable<
     Awaited<
@@ -104,7 +153,9 @@ export async function serializeOrderDetail(
   >,
   role: string
 ) {
+  const billLines = order.isBill ? await loadBillOrderLines(order) : [];
   const payload = {
+    billLines,
     ...order,
     ...serializeOrderPrescription(order),
     catalogLabel: formatOrderCatalogLabel(order),
@@ -169,3 +220,4 @@ export async function serializeOrderDetail(
 
   return sanitizeOrderForRole(payload, role);
 }
+

@@ -62,18 +62,22 @@ Client wants **full admin finance** (Vyapar-inspired), including:
 10. **Primary:** admin create-order / on-behalf **before place** — edit lines, preview tax/total, then place → order + invoice inherit.  
 11. Per line: support **both** final **unit price** and **discount** (amount and/or % as UX allows; persist enough for audit).  
 12. Snapshot at place/issue: list/selling at that moment, final `unitPrice`, `discountAmount`, so party history can show list vs charged.  
-13. **Secondary only:** narrow unpaid invoice recovery where existing void/reprice policy already allows — not a second full editor.
+13. **Secondary only:** narrow unpaid invoice recovery where existing void/reprice policy already allows — not a second full editor.  
+13a. **Exception — Create bill:** bills made with **Finance → Create bill** (`Order.isBill`) are one multi-item order with one invoice. While the bill is unpaid, admin can edit it in the same bill editor. After any payment, credit note, or return, later changes go through returns and credit notes. See [billing.md](./billing.md).
 
 ### Modules (V1 direction)
 
 14. Sales invoices + line negotiation + party history hub.  
 15. Keep / complete existing: payment claims, receivables, credit notes, purchases/payables, expenses, reports, settings.  
-16. Purchase price remains admin/cost; never on customer bill UI.
+16. Purchase price remains admin/cost; never on customer bill UI.  
+17. **GST profiles** (Finance → Taxes): reusable HSN + GST rate. One default profile stays in sync with Finance Settings; a lens product may override it. Bills can switch profile or override HSN/rate per line, and the chosen values are snapshotted on the invoice line.  
+18. **Extra items** (Inventory → Extra items): admin-only inventory for non-lens goods sold on bills. They have their own stock ledger and never appear in storefront, cart, or catalog APIs.
 
 ### Explicit non-goals (V1)
 
 - Sticky client price engine (V2)  
 - NIC e-Invoice / e-Way, payment gateway, hard credit block, bank CSV/OFX — see [../finance-deferred.md](../finance-deferred.md)  
+- TCS, TDS, cess, reverse charge, tax-inclusive pricing — see [../finance-deferred.md](../finance-deferred.md)  
 - CN GST reverse journal without written CA policy  
 - Analytics dashboards / WhatsApp AI  
 - Implementing before grouping acceptance (docs OK in parallel; code order = grouping first)
@@ -100,6 +104,9 @@ Client wants **full admin finance** (Vyapar-inspired), including:
 | **Soft history** | Past bills visible; next bill not auto-filled from last deal |
 | **Party view** | Admin customer hub: invoices, payments, credits, discount trail |
 | **Purchase price** | Admin/cost on variant; not customer-facing |
+| **Bill** | One multi-item order (`isBill`) with one GST invoice, created from Create bill |
+| **GST profile** | Named HSN code + GST rate assigned to products or lines |
+| **Extra item** | Admin-only non-lens stock item sold on bills |
 
 ---
 
@@ -110,5 +117,6 @@ Client wants **full admin finance** (Vyapar-inspired), including:
 3. Prefer extending `Order` / `Invoice` / `InvoiceLine` + `create-invoice-from-order` over a parallel money model.  
 4. Do not ship sticky client pricing under a “history” label.  
 5. Negotiation UI lives on **admin create-order cart** (per line → per place); party hub on **client detail**.  
+6. Multi-item bills, GST profiles, and extra items are described in [billing.md](./billing.md). Pending web/mobile work is in [client-followups.md](./client-followups.md).  
 
 Then implement **F1→F5** from [developer-plan.md](./developer-plan.md).

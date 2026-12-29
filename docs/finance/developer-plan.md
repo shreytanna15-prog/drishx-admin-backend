@@ -22,6 +22,8 @@ Ship **full admin finance** that ops can use daily, with three spine features:
 
 Existing modules (invoices, payments, receivables, purchases, payables, expenses, reports, pricing tiers, settings) stay — polish + wire + party hub; no second ledger.
 
+**Added later:** Create bill, GST profiles, and extra items. See §18 and [billing.md](./billing.md).
+
 ---
 
 ## 1. Codebase DNA (must match)
@@ -181,6 +183,8 @@ Negotiated overrides win for final charged amounts. Soft history still shows `li
 ### 4.3 Tax
 
 Reuse `tax-calc.ts` / `computeInvoicePricingFromOrder` — extend inputs for list snapshot + negotiated discount; do not fork GST math.
+
+HSN and rate come from `resolveProductTax`: the lens product's GST profile override, then a legacy `CatalogProductLine` mapping, then the default GST profile.
 
 ### 4.4 File map (extend / add)
 
@@ -361,6 +365,8 @@ Description | Power | Qty | List | Unit | Discount | Taxable | Line total
 
 Show list vs unit clearly for soft history.
 
+The page now renders the shared invoice layout (`InvoiceDocumentView`) and records payments with a selectable mode.
+
 ---
 
 ## 8. Finance module polish (F4) — Vyapar mental model
@@ -469,7 +475,7 @@ Optional env: `ADMIN_ORDER_NEGOTIATE=1` (default 1 on staging after F2).
 | N4 | Mid-flight catalog/group price change | Existing 409 / server list wins |
 | N5 | Group deactivated after draft | Place OK if leaf valid; list from server at place |
 | N6 | Self-serve sends negotiate fields | **403/400** |
-| N7 | Unpaid invoice free edit | **Forbidden** — void/reprice policy only |
+| N7 | Unpaid invoice free edit | **Forbidden** for ordinary orders — void/reprice policy only. Unpaid bills from **Create bill** are editable (§18) |
 | N8 | Tier 0% + negotiate | OK |
 | N9 | Loyalty + negotiated discount | Both reduce taxable; document order (loyalty after negotiate or combine — match create-invoice today) |
 | N10 | Wholesale multi-line | Out of V1 negotiate unless already covered; don’t break wholesale invoice |
@@ -503,9 +509,26 @@ Sticky client price (V2), e-Invoice/e-Way, payment gateway, hard credit block, b
 |-------|---------|
 | Soft vs sticky history | **Soft (A)** |
 | Unit + discount | **Both** |
-| When to edit | **Before place** (primary) |
+| When to edit | **Before place** (primary); Create bill bills also while unpaid |
 | Who | **Admin only** |
 | Full admin finance | **Yes** — polish existing + spine features |
 | Implement before grouping | **No** (docs OK parallel) |
 
 Amend [context.md](./context.md) §3 in the same PR if product lead changes any of the above.
+
+---
+
+## 18. Create bill, GST profiles, and extra items
+
+Full reference: [billing.md](./billing.md). Web and mobile follow-ups: [client-followups.md](./client-followups.md).
+
+| Area | Behavior |
+|------|----------|
+| Create bill | `/finance/bills/new` saves one order (`isBill`) and one invoice in a single transaction |
+| Edit bill | `/finance/bills/[id]/edit` while unpaid. Money changes post only the difference to ledger and journal |
+| Pricing | Same pipeline as §4.2 through `computeNegotiatedOrderLine` and `calculateInvoiceTotals` |
+| GST profiles | `/finance/taxes`; `GstProfile` + optional `LensProduct.gstProfileId` |
+| Extra items | `/inventory/extra-items`; `ExtraItem`, `ExtraItemStockMovement`, `OrderExtraItemLine` |
+| Returns | Bill returns name a specific lens power or extra item line and credit that line's amount |
+
+Schema: `prisma/migrations/20261228180000_admin_billing`. Code: `app/lib/billing/`, `app/lib/extra-items/`, `app/lib/finance/gst-profiles.ts`, `components/billing/`.

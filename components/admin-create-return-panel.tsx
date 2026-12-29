@@ -62,6 +62,33 @@ function emptyItemState(order: AdminOrder): ItemState {
   };
 }
 
+function initialItemStates(orders: AdminOrder[], focusId: string): Record<string, ItemState> {
+  const states: Record<string, ItemState> = {};
+  for (const order of orders) {
+    if (order.isBill) {
+      for (const line of order.billLines ?? []) {
+        states[line.id] = {
+          ...emptyItemState(order),
+          selected: false,
+          quantity: "1",
+          eye: "",
+          reason: line.kind === "EXTRA" ? "WRONG_PRODUCT" : "WRONG_POWER",
+        };
+      }
+      continue;
+    }
+    states[order.id] = { ...emptyItemState(order), selected: order.id === focusId };
+  }
+  return states;
+}
+
+/** List results omit bill lines, so bills load their detail. */
+async function withBillLines(orders: AdminOrder[]): Promise<AdminOrder[]> {
+  if (!orders.some((o) => o.isBill && !o.billLines)) return orders;
+  const { getAdminOrder } = await import("@/app/lib/admin-orders");
+  return Promise.all(orders.map((o) => (o.isBill && !o.billLines ? getAdminOrder(o.id) : o)));
+}
+
 function parseOptionalNumber(value: string): number | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
@@ -115,7 +142,7 @@ export function AdminCreateReturnPanel({
     seedOrder ? [seedOrder] : []
   );
   const [itemState, setItemState] = useState<Record<string, ItemState>>(
-    seedOrder ? { [seedOrder.id]: emptyItemState(seedOrder) } : {}
+    () => (seedOrder ? initialItemStates([seedOrder], seedOrder.id) : {})
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<AdminOrder[]>([]);
@@ -150,23 +177,14 @@ export function AdminCreateReturnPanel({
             lines = batchLines;
           }
         }
+        lines = await withBillLines(lines);
         if (cancelled) return;
         setLineOrders(lines);
-        setItemState(
-          Object.fromEntries(
-            lines.map((order) => [
-              order.id,
-              {
-                ...emptyItemState(order),
-                selected: order.id === seed.id,
-              },
-            ])
-          )
-        );
+        setItemState(initialItemStates(lines, seed.id));
       } catch (err) {
         if (!cancelled) {
           setLineOrders([seed]);
-          setItemState({ [seed.id]: emptyItemState(seed) });
+          setItemState(initialItemStates([seed], seed.id));
           setError(
             err instanceof AdminApiError
               ? err.message
@@ -231,18 +249,9 @@ export function AdminCreateReturnPanel({
         const batchLines = await listAllOrdersForBatch(batchId);
         if (batchLines.length > 0) lines = batchLines;
       }
+      lines = await withBillLines(lines);
       setLineOrders(lines);
-      setItemState(
-        Object.fromEntries(
-          lines.map((line) => [
-            line.id,
-            {
-              ...emptyItemState(line),
-              selected: line.id === order.id,
-            },
-          ])
-        )
-      );
+      setItemState(initialItemStates(lines, order.id));
       setSearchResults([]);
       setSearchQuery(
         order.user?.businessName ||
@@ -252,7 +261,7 @@ export function AdminCreateReturnPanel({
       );
     } catch (err) {
       setLineOrders([order]);
-      setItemState({ [order.id]: emptyItemState(order) });
+      setItemState(initialItemStates([order], order.id));
       setError(
         err instanceof AdminApiError
           ? err.message
@@ -279,8 +288,30 @@ export function AdminCreateReturnPanel({
       return;
     }
 
-    const items = lineOrders
-      .filter((order) => itemState[order.id]?.selected)
+    const billItems: Array<Record<string, unknown> & { quantity: number }> = [];
+    for (const order of lineOrders) {
+      if (!order.isBill) continue;
+      for (const line of order.billLines ?? []) {
+        const state = itemState[line.id];
+        if (!state?.selected) continue;
+        if (isReplacement && line.kind === "EXTRA") continue;
+        const quantity = Number(state.quantity);
+        if (!Number.isInteger(quantity) || quantity <= 0 || quantity > line.quantity) {
+          setError(`Enter a whole quantity between 1 and ${line.quantity} for ${line.name}.`);
+          return;
+        }
+        billItems.push({
+          orderId: order.id,
+          quantity,
+          reason: state.reason,
+          itemRemarks: state.itemRemarks.trim() || undefined,
+          ...(line.kind === "EXTRA" ? { extraItemLineId: line.id } : { lensProductPowerId: line.lensProductPowerId }),
+        });
+      }
+    }
+
+    const orderItems = lineOrders
+      .filter((order) => !order.isBill && itemState[order.id]?.selected)
       .map((order) => {
         const state = itemState[order.id]!;
         const quantity = Number(state.quantity);
@@ -300,6 +331,8 @@ export function AdminCreateReturnPanel({
           requestedAdd: parseOptionalNumber(state.requestedAdd),
         };
       });
+
+    const items = [...orderItems, ...billItems];
 
     if (items.length === 0) {
       setError("Select at least one order line.");
@@ -362,10 +395,14 @@ export function AdminCreateReturnPanel({
     }
   }
 
-  const selectedCount = useMemo(
-    () => Object.values(itemState).filter((s) => s.selected).length,
-    [itemState]
-  );
+  const selectedCount = useMemo(() => {
+    const blocked = new Set(
+      isReplacement
+        ? lineOrders.flatMap((o) => (o.billLines ?? []).filter((l) => l.kind === "EXTRA").map((l) => l.id))
+        : []
+    );
+    return Object.entries(itemState).filter(([id, s]) => s.selected && !blocked.has(id)).length;
+  }, [itemState, isReplacement, lineOrders]);
 
   return (
     <div
@@ -513,6 +550,79 @@ export function AdminCreateReturnPanel({
               Select items
             </p>
             {lineOrders.map((order) => {
+              if (order.isBill) {
+                return (
+                  <div key={order.id} className="space-y-2" data-testid="bill-return-lines">
+                    <p className="text-sm font-semibold text-(--brand-text)">{lineLabel(order)}</p>
+                    {(order.billLines ?? []).map((line) => {
+                      const state = itemState[line.id];
+                      if (!state) return null;
+                      const blocked = isReplacement && line.kind === "EXTRA";
+                      const selected = state.selected && !blocked;
+                      return (
+                        <div
+                          key={line.id}
+                          className={cn(
+                            "rounded-xl border p-3",
+                            selected ? "border-(--brand-primary)/45 bg-(--brand-primary)/5" : "border-(--brand-card-border)",
+                            blocked && "opacity-60"
+                          )}
+                        >
+                          <label className="flex cursor-pointer items-start gap-3">
+                            <input
+                              type="checkbox"
+                              className="mt-1"
+                              checked={selected}
+                              disabled={blocked}
+                              onChange={(e) => updateItem(line.id, { selected: e.target.checked })}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="font-semibold text-(--brand-text)">{line.name}</p>
+                              <p className="mt-0.5 text-xs text-(--brand-text-muted)">
+                                Ordered qty: {line.quantity} {line.unitLabel}
+                                {line.powerLabel ? ` · ${line.powerLabel}` : ""}
+                                {blocked ? " · Extra items can only be returned for credit" : ""}
+                              </p>
+                            </div>
+                          </label>
+                          {selected ? (
+                            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                              <label className="block">
+                                <span className={labelClass}>Quantity</span>
+                                <Input
+                                  type="number"
+                                  min={1}
+                                  step={1}
+                                  max={line.quantity}
+                                  value={state.quantity}
+                                  onChange={(e) => updateItem(line.id, { quantity: e.target.value })}
+                                />
+                              </label>
+                              <label className="block">
+                                <span className={labelClass}>Reason</span>
+                                <AdminSelect
+                                  value={state.reason}
+                                  onValueChange={(v) => updateItem(line.id, { reason: v as ReturnReason })}
+                                  options={RETURN_REASONS.map((reason) => ({ value: reason, label: formatStatus(reason) }))}
+                                  placeholder="Reason"
+                                />
+                              </label>
+                              <label className="block sm:col-span-2">
+                                <span className={labelClass}>Item remarks</span>
+                                <Input
+                                  value={state.itemRemarks}
+                                  onChange={(e) => updateItem(line.id, { itemRemarks: e.target.value })}
+                                  placeholder="Optional per-line notes"
+                                />
+                              </label>
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              }
               const state = itemState[order.id] ?? emptyItemState(order);
               return (
                 <div

@@ -4,7 +4,11 @@ export type FinanceCompanySettings = {
   legalName: string;
   tradeName: string | null;
   addressLine1: string | null;
+  addressLine2: string | null;
   city: string | null;
+  pincode: string | null;
+  phone: string | null;
+  email: string | null;
   state: string;
   stateCode: string;
   gstin: string | null;
@@ -14,6 +18,7 @@ export type FinanceCompanySettings = {
   defaultGstRatePercent: number | string;
   paymentTermsDays: number;
   bankName: string | null;
+  bankAccountName: string | null;
   bankAccountNumber: string | null;
   bankIfsc: string | null;
   invoiceFooterNotes: string | null;

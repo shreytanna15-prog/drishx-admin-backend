@@ -1,5 +1,6 @@
 import { CustomerTaxType, InvoiceStatus, type Prisma } from "@prisma/client";
 import { prisma } from "@/app/lib/prisma";
+import { invoiceContactSnapshot } from "@/app/lib/billing/bill-parties";
 import { getCompanyFinanceSettings, resolveProductTax } from "./company-settings";
 import { nextInvoiceNumber } from "./invoice-number";
 import { resolvePlaceOfSupply } from "./place-of-supply";
@@ -194,9 +195,23 @@ export async function createInvoiceFromOrder(
   });
 
   const label = lensLabel(order);
+  let lensProductId = order.lensProductPower?.lensProductVariant.product.id ?? null;
+  let taxProductName = label.productName;
+  const firstLinePowerId = order.wholesaleLineItems.find((w) => w.lensProductPowerId)?.lensProductPowerId;
+  if (!lensProductId && firstLinePowerId) {
+    const leaf = await db.lensProductPower.findUnique({
+      where: { id: firstLinePowerId },
+      select: { lensProductVariant: { select: { product: { select: { id: true, base: { select: { name: true } } } } } } },
+    });
+    if (leaf) {
+      lensProductId = leaf.lensProductVariant.product.id;
+      taxProductName = leaf.lensProductVariant.product.base.name;
+    }
+  }
   const tax = await resolveProductTax({
+    lensProductId,
     lensType: catalogLensType(order.lensType),
-    productName: label.productName,
+    productName: taxProductName,
   });
 
   // Catalog Order.unitPrice is per pair; Order.quantity is pieces.
@@ -366,6 +381,7 @@ export async function createInvoiceFromOrder(
         order.user.businessName ||
         order.user.name,
       customerBillingState: order.user.billingState || order.user.state,
+      ...invoiceContactSnapshot(settings, order.user),
       customerTypeSnapshot: customerType,
       lines: {
         create: invoiceLines,

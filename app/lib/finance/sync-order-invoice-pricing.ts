@@ -86,8 +86,12 @@ export async function syncUnpaidInvoiceAfterOrderPricingEdit(
       negotiatedDiscountAmount: true,
       negotiatedDiscountPercent: true,
       pricingModelVersion: true,
+      isBill: true,
     },
   });
+  if (orderSnapshot?.isBill) {
+    throw new OrderPricingInvoiceSyncError("Edit this bill from its invoice page.");
+  }
   if (orderSnapshot && orderSnapshotIsNegotiated(orderSnapshot)) {
     throw new OrderPricingInvoiceSyncError(
       "A negotiated order cannot be re-priced from the generic order editor. Use the invoice-gated correction workflow."

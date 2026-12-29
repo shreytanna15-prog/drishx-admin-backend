@@ -36,7 +36,21 @@ const STATE_CODES: Record<string, string> = {
   "uttar pradesh": "09",
   uttarakhand: "05",
   "west bengal": "19",
+  "dadra and nagar haveli and daman and diu": "26",
 };
+
+export const INDIAN_STATES = Object.entries(STATE_CODES)
+  .map(([key, code]) => ({
+    code,
+    name: key.replace(/\b(?!and\b)\w/g, (c) => c.toUpperCase()),
+  }))
+  .sort((a, b) => a.name.localeCompare(b.name));
+
+const STATE_BY_CODE = new Map(INDIAN_STATES.map((s) => [s.code, s]));
+
+export function stateFromCode(code: string | null | undefined) {
+  return code ? (STATE_BY_CODE.get(code.trim()) ?? null) : null;
+}
 
 export function normalizeStateName(state: string | null | undefined): string {
   return (state ?? "").trim().toLowerCase().replace(/\s+/g, " ");

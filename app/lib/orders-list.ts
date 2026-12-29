@@ -208,7 +208,9 @@ function orderKindWhere(orderKind: string): Prisma.OrderWhereInput | null {
     case "COLOR":
       return { notes: { contains: COLOR_LENS_NOTES_MARKER } };
     case "WHOLESALE":
-      return { lineType: "WHOLESALE" };
+      return { lineType: "WHOLESALE", isBill: false };
+    case "BILL":
+      return { isBill: true };
     case "RETAIL":
       // NULL-safe: notes=null must remain retail (not dropped by NOT contains).
       return {
@@ -287,18 +289,16 @@ export function buildOrdersListWhere(
 
   if (params.q) {
     const q = params.q;
+    const upper = q.toUpperCase();
     const or: Prisma.OrderWhereInput[] = [
       { id: { contains: q, mode: "insensitive" } },
       { notes: { contains: q, mode: "insensitive" } },
-      { status: { equals: q.toUpperCase() as OrderStatus } },
+      { billSummary: { contains: q, mode: "insensitive" } },
+      ...(ORDER_STATUSES.has(upper) ? [{ status: { equals: upper as OrderStatus } }] : []),
       { user: { name: { contains: q, mode: "insensitive" } } },
       { user: { email: { contains: q, mode: "insensitive" } } },
       { user: { businessName: { contains: q, mode: "insensitive" } } },
     ];
-    // Only match status when q is a known status — avoid invalid enum queries.
-    if (!ORDER_STATUSES.has(q.toUpperCase())) {
-      or.splice(2, 1);
-    }
     const asNumber = Number(q.replace(/^#/, ""));
     if (Number.isFinite(asNumber) && asNumber > 0) {
       or.push({ orderNumber: Math.floor(asNumber) });
@@ -328,6 +328,8 @@ export function serializeOrderListItem(order: ListOrderRow, role: string) {
     checkoutBatchId: order.checkoutBatchId,
     lensType: order.lensType,
     lineType: order.lineType,
+    isBill: order.isBill ?? false,
+    billSummary: order.billSummary ?? null,
     quantity: order.quantity,
     reservedQuantity: order.reservedQuantity,
     pickedQuantity: order.pickedQuantity,

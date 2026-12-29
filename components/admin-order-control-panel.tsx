@@ -794,7 +794,7 @@ export function AdminOrderControlPanel({
         </div>
       </div>
 
-      {isEditableOrderStatus(order.status) ? (
+      {isEditableOrderStatus(order.status) && !order.isBill ? (
         <div className="mb-5 grid gap-3 border-b border-(--brand-card-border) pb-5 sm:grid-cols-2">
           <h3 className="sm:col-span-2 text-xs font-extrabold uppercase tracking-[0.12em] text-(--brand-label)">
             Edit before fulfillment
