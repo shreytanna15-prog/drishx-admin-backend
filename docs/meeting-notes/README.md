@@ -15,7 +15,9 @@
 
 | Date | File | Why it exists |
 |------|------|----------------|
+| Backlog | [../MODULE-WORK-BREAKDOWN.md](../MODULE-WORK-BREAKDOWN.md) | Consolidated end-to-end module backlog (Catalog, Stock/Procurement, Finance, Orders/Web/Mobile, Landing/Ops) across Dec 23 + Dec 29 meetings |
 | 2026-12-23 | [2026-12-23-catalog-grouping-billing.md](./2026-12-23-catalog-grouping-billing.md) | Catalog range×axis cards, grouping identity, order UI, finance/billing, naming/mapping, launch ops |
+| 2026-12-29 | [2026-12-29-gst-inclusive-procurement-finance-mobile.md](./2026-12-29-gst-inclusive-procurement-finance-mobile.md) | GST-inclusive pricing, PO/Excel/PDF fixes, Busy-aligned ledgers/CN/DN/payables/receivables, physical order sheets, web/mobile order flow, Jan 2 / Bharat Mandapam timeline |
 
 ## Rules for later meetings
 
